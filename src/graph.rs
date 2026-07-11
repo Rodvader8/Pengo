@@ -1,0 +1,420 @@
+use crate::devices::{self, DeviceKind, PortKind};
+
+// Rack model (UI side) and the compiled audio graph that gets swapped onto
+// the audio thread. Compilation happens on the UI thread on every topology
+// edit; the audio thread only ever moves Boxes around (no allocation).
+
+pub type DeviceId = u64;
+
+/// The Hardware Interface: the fixed device at the top of the rack. Its
+/// inputs are the Main Mixer channels (8 stereo pairs) summed to the
+/// speakers through the mixer strips.
+pub const HARDWARE_ID: DeviceId = 0;
+pub const MIXER_CHANNELS: usize = 8;
+pub const HW_INPUTS: usize = MIXER_CHANNELS * 2;
+pub const MAX_BLOCK: usize = 4096;
+
+pub static HW_INPUT_SPECS: [devices::PortSpec; HW_INPUTS] = {
+    use devices::{PortKind, PortSpec};
+    macro_rules! p {
+        ($n:literal) => {
+            PortSpec {
+                name: $n,
+                kind: PortKind::Audio,
+            }
+        };
+    }
+    [
+        p!("1 L"), p!("1 R"), p!("2 L"), p!("2 R"), p!("3 L"), p!("3 R"), p!("4 L"), p!("4 R"),
+        p!("5 L"), p!("5 R"), p!("6 L"), p!("6 R"), p!("7 L"), p!("7 R"), p!("8 L"), p!("8 R"),
+    ]
+};
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct RackDevice {
+    pub id: DeviceId,
+    pub kind: DeviceKind,
+    pub params: Vec<f32>,
+    /// Sample file references, one per device sample slot (paths persist in
+    /// the project like Reason patches; audio data lives in the SampleCache).
+    #[serde(default)]
+    pub samples: Vec<Option<std::path::PathBuf>>,
+    /// Bumped whenever the device's content identity changes (sample slot
+    /// edits, patch loads). A recompile only adopts a node's previous DSP
+    /// state when id, kind AND revision match - otherwise the fresh DSP
+    /// (with the new sample/patch) wins.
+    #[serde(skip)]
+    pub revision: u64,
+    /// Name of the last patch/drumset loaded or saved, shown on the
+    /// faceplate's patch display. Persists in projects.
+    #[serde(default)]
+    pub patch_name: Option<String>,
+    /// True once settings have drifted from the loaded patch (any knob or
+    /// sample edit). Shown as an asterisk on the patch display.
+    #[serde(default)]
+    pub patch_dirty: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub struct OutPort {
+    pub device: DeviceId,
+    pub port: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub struct InPort {
+    pub device: DeviceId,
+    pub port: usize,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Connection {
+    pub from: OutPort,
+    pub to: InPort,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Rack {
+    pub devices: Vec<RackDevice>,
+    pub connections: Vec<Connection>,
+    next_id: DeviceId,
+}
+
+impl Rack {
+    pub fn new() -> Self {
+        Self {
+            devices: Vec::new(),
+            connections: Vec::new(),
+            next_id: HARDWARE_ID + 1,
+        }
+    }
+
+    pub fn device(&self, id: DeviceId) -> Option<&RackDevice> {
+        self.devices.iter().find(|d| d.id == id)
+    }
+
+    /// Repair devices loaded from older project files: pad params that
+    /// gained new entries with their defaults, and size sample slot lists.
+    pub fn normalize(&mut self) {
+        for device in &mut self.devices {
+            let defaults = devices::default_params(device.kind);
+            if device.params.len() < defaults.len() {
+                device
+                    .params
+                    .extend_from_slice(&defaults[device.params.len()..]);
+            }
+            device.samples.resize(devices::sample_slots(device.kind), None);
+        }
+    }
+
+    fn port_kind_out(&self, port: OutPort) -> Option<PortKind> {
+        let device = self.device(port.device)?;
+        devices::outputs(device.kind).get(port.port).map(|s| s.kind)
+    }
+
+    fn port_kind_in(&self, port: InPort) -> Option<PortKind> {
+        if port.device == HARDWARE_ID {
+            return (port.port < HW_INPUTS).then_some(PortKind::Audio);
+        }
+        let device = self.device(port.device)?;
+        devices::inputs(device.kind).get(port.port).map(|s| s.kind)
+    }
+
+    /// Creates the device and auto-routes its audio outputs to the first
+    /// free Hardware Interface inputs, like Reason's auto-patching.
+    pub fn add_device(&mut self, kind: DeviceKind) -> DeviceId {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.devices.push(RackDevice {
+            id,
+            kind,
+            params: devices::default_params(kind),
+            samples: vec![None; devices::sample_slots(kind)],
+            revision: 0,
+            patch_name: None,
+            patch_dirty: false,
+        });
+
+        // Auto-route to the first completely free mixer channel pair.
+        let outs = devices::outputs(kind);
+        let has_stereo_audio = outs.len() >= 2
+            && outs[0].kind == PortKind::Audio
+            && outs[1].kind == PortKind::Audio;
+        if has_stereo_audio {
+            for channel in 0..MIXER_CHANNELS {
+                let pair = [channel * 2, channel * 2 + 1];
+                let free = pair.iter().all(|&p| {
+                    !self.connections.iter().any(|c| {
+                        c.to == InPort {
+                            device: HARDWARE_ID,
+                            port: p,
+                        }
+                    })
+                });
+                if free {
+                    for (out_idx, &p) in pair.iter().enumerate() {
+                        self.connections.push(Connection {
+                            from: OutPort {
+                                device: id,
+                                port: out_idx,
+                            },
+                            to: InPort {
+                                device: HARDWARE_ID,
+                                port: p,
+                            },
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+        id
+    }
+
+    pub fn remove_device(&mut self, id: DeviceId) {
+        self.devices.retain(|d| d.id != id);
+        self.connections
+            .retain(|c| c.from.device != id && c.to.device != id);
+    }
+
+    /// Connects if the port kinds match and no cycle results. An input can
+    /// only have one source; connecting replaces its existing cable.
+    pub fn connect(&mut self, from: OutPort, to: InPort) -> bool {
+        let (Some(out_kind), Some(in_kind)) = (self.port_kind_out(from), self.port_kind_in(to))
+        else {
+            return false;
+        };
+        if out_kind != in_kind || from.device == to.device {
+            return false;
+        }
+        if self.would_cycle(from.device, to.device) {
+            return false;
+        }
+        self.connections.retain(|c| c.to != to);
+        self.connections.push(Connection { from, to });
+        true
+    }
+
+    /// Removes every cable touching the given jack.
+    pub fn disconnect_jack(&mut self, device: DeviceId, is_input: bool, port: usize) {
+        self.connections.retain(|c| {
+            if is_input {
+                !(c.to.device == device && c.to.port == port)
+            } else {
+                !(c.from.device == device && c.from.port == port)
+            }
+        });
+    }
+
+    /// True if adding an edge from `from_dev` to `to_dev` would close a loop
+    /// (i.e. `from_dev` is already reachable downstream of `to_dev`).
+    fn would_cycle(&self, from_dev: DeviceId, to_dev: DeviceId) -> bool {
+        let mut stack = vec![to_dev];
+        let mut seen = vec![to_dev];
+        while let Some(dev) = stack.pop() {
+            if dev == from_dev {
+                return true;
+            }
+            for c in &self.connections {
+                if c.from.device == dev && !seen.contains(&c.to.device) {
+                    seen.push(c.to.device);
+                    stack.push(c.to.device);
+                }
+            }
+        }
+        false
+    }
+
+    /// Compiles the rack into a processable graph (topological order,
+    /// preallocated buffers, fresh DSP initialised from current params).
+    /// Sample-using devices resolve their slots through the cache (cached
+    /// loads are cheap; first loads happen here on the UI thread).
+    pub fn compile(
+        &self,
+        sample_rate: f64,
+        cache: &mut crate::sample::SampleCache,
+    ) -> Box<CompiledGraph> {
+        // Kahn topological sort over real devices.
+        let ids: Vec<DeviceId> = self.devices.iter().map(|d| d.id).collect();
+        let mut in_degree: Vec<usize> = ids
+            .iter()
+            .map(|&id| {
+                self.connections
+                    .iter()
+                    .filter(|c| c.to.device == id && c.from.device != c.to.device)
+                    .count()
+            })
+            .collect();
+        let mut queue: Vec<usize> = (0..ids.len()).filter(|&i| in_degree[i] == 0).collect();
+        let mut order: Vec<usize> = Vec::with_capacity(ids.len());
+        while let Some(i) = queue.pop() {
+            order.push(i);
+            for c in &self.connections {
+                if c.from.device == ids[i]
+                    && let Some(j) = ids.iter().position(|&id| id == c.to.device)
+                {
+                    in_degree[j] -= 1;
+                    if in_degree[j] == 0 {
+                        queue.push(j);
+                    }
+                }
+            }
+        }
+
+        // Arena: one buffer per output port, in topo order.
+        let mut arena: Vec<Vec<f32>> = Vec::new();
+        let mut arena_of: Vec<(OutPort, usize)> = Vec::new();
+        let mut nodes: Vec<CompiledNode> = Vec::new();
+        for &i in &order {
+            let device = &self.devices[i];
+            let out_specs = devices::outputs(device.kind);
+            let mut out_arena = Vec::with_capacity(out_specs.len());
+            for port in 0..out_specs.len() {
+                arena.push(vec![0.0; MAX_BLOCK]);
+                let idx = arena.len() - 1;
+                arena_of.push((
+                    OutPort {
+                        device: device.id,
+                        port,
+                    },
+                    idx,
+                ));
+                out_arena.push(idx);
+            }
+            let in_specs = devices::inputs(device.kind);
+            let in_arena = (0..in_specs.len())
+                .map(|port| {
+                    let to = InPort {
+                        device: device.id,
+                        port,
+                    };
+                    self.connections.iter().find(|c| c.to == to).and_then(|c| {
+                        arena_of
+                            .iter()
+                            .find(|(p, _)| *p == c.from)
+                            .map(|(_, idx)| *idx)
+                    })
+                })
+                .collect();
+            nodes.push(CompiledNode {
+                id: device.id,
+                kind: device.kind,
+                revision: device.revision,
+                dsp: devices::make_dsp(
+                    device.kind,
+                    &device.params,
+                    &device.samples,
+                    cache,
+                    sample_rate,
+                ),
+                in_arena,
+                in_scratch: vec![vec![0.0; MAX_BLOCK]; in_specs.len()],
+                out_scratch: vec![vec![0.0; MAX_BLOCK]; out_specs.len()],
+                out_arena,
+            });
+        }
+
+        let master = std::array::from_fn(|port| {
+            let to = InPort {
+                device: HARDWARE_ID,
+                port,
+            };
+            self.connections.iter().find(|c| c.to == to).and_then(|c| {
+                arena_of
+                    .iter()
+                    .find(|(p, _)| *p == c.from)
+                    .map(|(_, idx)| *idx)
+            })
+        });
+
+        Box::new(CompiledGraph {
+            nodes,
+            arena,
+            master,
+        })
+    }
+}
+
+// --- Compiled graph (audio thread) ---------------------------------------
+
+/// Per-block context handed to every device (transport-synced devices need
+/// tempo and position; `start_beats` is the position of the block's first
+/// frame).
+pub struct ProcessCtx {
+    pub sample_rate: f64,
+    pub tempo_bpm: f64,
+    pub playing: bool,
+    pub start_beats: f64,
+}
+
+pub trait DeviceDsp: Send {
+    fn set_param(&mut self, index: usize, value: f32);
+    fn note_on(&mut self, _note: u8, _velocity: f32) {}
+    fn note_off(&mut self, _note: u8) {}
+    /// Called when the transport stops - release everything held.
+    fn all_notes_off(&mut self) {}
+    /// `inputs[p][0..frames]` are already filled (silent if unpatched);
+    /// write `outputs[p][0..frames]`.
+    fn process(
+        &mut self,
+        inputs: &[Vec<f32>],
+        outputs: &mut [Vec<f32>],
+        frames: usize,
+        ctx: &ProcessCtx,
+    );
+}
+
+pub struct CompiledNode {
+    pub id: DeviceId,
+    pub kind: DeviceKind,
+    pub revision: u64,
+    pub dsp: Box<dyn DeviceDsp>,
+    in_arena: Vec<Option<usize>>,
+    in_scratch: Vec<Vec<f32>>,
+    out_scratch: Vec<Vec<f32>>,
+    out_arena: Vec<usize>,
+}
+
+pub struct CompiledGraph {
+    pub nodes: Vec<CompiledNode>,
+    arena: Vec<Vec<f32>>,
+    master: [Option<usize>; HW_INPUTS],
+}
+
+impl CompiledGraph {
+    /// Migrate DSP state from the previous graph for devices that survived
+    /// the edit (box swap only - RT-safe).
+    pub fn adopt_state(&mut self, old: &mut CompiledGraph) {
+        for node in &mut self.nodes {
+            if let Some(prev) = old.nodes.iter_mut().find(|n| {
+                n.id == node.id && n.kind == node.kind && n.revision == node.revision
+            }) {
+                std::mem::swap(&mut node.dsp, &mut prev.dsp);
+            }
+        }
+    }
+
+    /// Renders `frames` (<= MAX_BLOCK) into the arena. RT-safe.
+    pub fn process(&mut self, frames: usize, ctx: &ProcessCtx) {
+        for node in &mut self.nodes {
+            for (port, src) in node.in_arena.iter().enumerate() {
+                match src {
+                    Some(idx) => node.in_scratch[port][..frames]
+                        .copy_from_slice(&self.arena[*idx][..frames]),
+                    None => node.in_scratch[port][..frames].fill(0.0),
+                }
+            }
+            node.dsp
+                .process(&node.in_scratch, &mut node.out_scratch, frames, ctx);
+            for (port, idx) in node.out_arena.iter().enumerate() {
+                self.arena[*idx][..frames].copy_from_slice(&node.out_scratch[port][..frames]);
+            }
+        }
+    }
+
+    /// Hardware input port buffer after `process` (None = unpatched).
+    /// Ports pair up as mixer channels: port = channel*2 + side.
+    pub fn master(&self, port: usize) -> Option<&[f32]> {
+        self.master[port].map(|idx| self.arena[idx].as_slice())
+    }
+}

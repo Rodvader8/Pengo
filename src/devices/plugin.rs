@@ -1,0 +1,225 @@
+use crate::graph::{DeviceDsp, MAX_BLOCK, ProcessCtx};
+use crate::plugin_host::{self, ParamInfo};
+use crate::widgets;
+use egui::{RichText, Ui};
+use std::path::PathBuf;
+use vst3_host::{AudioBuffers, MidiChannel, Plugin};
+
+// Plugin Host: runs a VST3 instrument as a rack device with a generic
+// parameter panel. Notes come from the QWERTY keyboard / piano roll like
+// any instrument; audio goes to the mixer like any device.
+//
+// Params: dynamic - one normalized 0..1 value per plugin parameter, in the
+// plugin's parameter order (see plugin_host::param_info). Sample slot 0
+// holds the .vst3 path (reusing sample-slot persistence).
+
+pub fn default_params() -> Vec<f32> {
+    Vec::new()
+}
+
+/// The panel shows at most this many knobs; deep synths expose hundreds of
+/// params and the plugin's own preset defaults cover the rest.
+const MAX_KNOBS: usize = 64;
+
+pub fn front_ui(
+    params: &mut [f32],
+    samples: &mut [Option<PathBuf>],
+    ui: &mut Ui,
+    changes: &mut Vec<(usize, f32)>,
+) -> bool {
+    let mut plugin_changed = false;
+    ui.vertical(|ui| {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let current = samples[0]
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "select plugin...".into());
+            egui::ComboBox::from_id_salt("vst3_picker")
+                .selected_text(RichText::new(current).size(10.0))
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for choice in plugin_host::discovered() {
+                        let label = format!(
+                            "{}{} - {}",
+                            if choice.is_instrument { "" } else { "[fx] " },
+                            choice.name,
+                            choice.vendor
+                        );
+                        if ui
+                            .selectable_label(samples[0].as_deref() == Some(&choice.path), label)
+                            .clicked()
+                        {
+                            samples[0] = Some(choice.path.clone());
+                            plugin_changed = true;
+                        }
+                    }
+                    if plugin_host::discovered().is_empty() {
+                        ui.label(
+                            RichText::new("no .vst3 found in ~/.vst3 or /usr/lib/vst3")
+                                .size(9.0)
+                                .color(crate::theme::TEXT_DIM),
+                        );
+                    }
+                });
+            if samples[0].is_some()
+                && ui
+                    .button(RichText::new("EJECT").size(9.0))
+                    .on_hover_text("Unload the plugin")
+                    .clicked()
+            {
+                samples[0] = None;
+                plugin_changed = true;
+            }
+        });
+
+        // Generic knob panel from the plugin's parameter metadata.
+        let info = samples[0].as_ref().and_then(|p| plugin_host::param_info(p));
+        match info {
+            Some(info) if !info.is_empty() => {
+                egui::ScrollArea::vertical()
+                    .id_salt("vst3_params")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let count = info.len().min(params.len()).min(MAX_KNOBS);
+                            for i in 0..count {
+                                let ParamInfo { name, default, .. } = &info[i];
+                                let label: String = name.chars().take(8).collect();
+                                let response = widgets::knob_small(
+                                    ui,
+                                    &mut params[i],
+                                    0.0..=1.0,
+                                    *default,
+                                    &label,
+                                );
+                                if response.changed() {
+                                    changes.push((i, params[i]));
+                                }
+                            }
+                        });
+                        if info.len() > MAX_KNOBS {
+                            ui.label(
+                                RichText::new(format!(
+                                    "showing {MAX_KNOBS} of {} parameters",
+                                    info.len()
+                                ))
+                                .size(8.0)
+                                .color(crate::theme::TEXT_DIM),
+                            );
+                        }
+                    });
+            }
+            _ => {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(if samples[0].is_some() {
+                        "loading parameters... (they appear after the graph picks up the plugin)"
+                    } else {
+                        "pick a VST3 instrument above - it becomes playable from the keyboard and piano roll"
+                    })
+                    .size(10.0)
+                    .color(crate::theme::TEXT_DIM),
+                );
+            }
+        }
+    });
+    plugin_changed
+}
+
+pub struct Dsp {
+    plugin: Option<Plugin>,
+    param_ids: Vec<u32>,
+    buffers: AudioBuffers,
+    last_tempo: f64,
+    last_playing: bool,
+}
+
+impl Dsp {
+    pub fn new(params: &[f32], path: Option<&PathBuf>, sample_rate: f64) -> Self {
+        let plugin = path.and_then(|p| plugin_host::load(p, sample_rate, params));
+        let param_ids = path
+            .and_then(|p| plugin_host::param_info(p))
+            .map(|info| info.iter().map(|p| p.id).collect())
+            .unwrap_or_default();
+        Self {
+            plugin,
+            param_ids,
+            buffers: AudioBuffers::new(2, 2, MAX_BLOCK, sample_rate),
+            last_tempo: 0.0,
+            last_playing: false,
+        }
+    }
+}
+
+impl DeviceDsp for Dsp {
+    fn set_param(&mut self, index: usize, value: f32) {
+        if let (Some(plugin), Some(id)) = (&mut self.plugin, self.param_ids.get(index)) {
+            let _ = plugin.set_parameter(*id, value as f64);
+        }
+    }
+
+    fn note_on(&mut self, note: u8, velocity: f32) {
+        if let Some(plugin) = &mut self.plugin {
+            let velocity = (velocity.clamp(0.0, 1.0) * 127.0).round() as u8;
+            let _ = plugin.send_midi_note(note.min(127), velocity.max(1), MidiChannel::Ch1);
+        }
+    }
+
+    fn note_off(&mut self, note: u8) {
+        if let Some(plugin) = &mut self.plugin {
+            let _ = plugin.send_midi_note_off(note.min(127), MidiChannel::Ch1);
+        }
+    }
+
+    fn all_notes_off(&mut self) {
+        if let Some(plugin) = &mut self.plugin {
+            // MIDI CC 123: all notes off.
+            let _ = plugin.send_midi_cc(123, 0, MidiChannel::Ch1);
+        }
+    }
+
+    fn process(
+        &mut self,
+        _inputs: &[Vec<f32>],
+        outputs: &mut [Vec<f32>],
+        frames: usize,
+        ctx: &ProcessCtx,
+    ) {
+        let Some(plugin) = &mut self.plugin else {
+            outputs[0][..frames].fill(0.0);
+            outputs[1][..frames].fill(0.0);
+            return;
+        };
+
+        if ctx.tempo_bpm != self.last_tempo {
+            self.last_tempo = ctx.tempo_bpm;
+            let _ = plugin.set_tempo(ctx.tempo_bpm);
+        }
+        if ctx.playing != self.last_playing {
+            self.last_playing = ctx.playing;
+            let _ = plugin.set_playing(ctx.playing);
+        }
+
+        // The crate derives the block length from the channel Vec lengths;
+        // capacity is MAX_BLOCK, so this resize never allocates.
+        for ch in self.buffers.outputs.iter_mut() {
+            ch.resize(frames, 0.0);
+            ch[..frames].fill(0.0);
+        }
+        for ch in self.buffers.inputs.iter_mut() {
+            ch.resize(frames, 0.0);
+            ch[..frames].fill(0.0);
+        }
+
+        if plugin.process_audio(&mut self.buffers).is_ok() {
+            for (out, plug) in outputs.iter_mut().zip(self.buffers.outputs.iter()) {
+                out[..frames].copy_from_slice(&plug[..frames]);
+            }
+        } else {
+            outputs[0][..frames].fill(0.0);
+            outputs[1][..frames].fill(0.0);
+        }
+    }
+}

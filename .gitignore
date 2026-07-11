@@ -1,0 +1,8 @@
+/target
+
+# Local, machine-specific instrument patches: these reference sample
+# libraries by absolute path outside the repo, so they won't resolve on
+# another machine. Map your own samples and this folder fills back in -
+# see MANUAL.md ("Patches, drumsets and presets") for the presets/<category>/
+# convention. presets/poly_synth/ has no external references and ships.
+/presets/pianos/

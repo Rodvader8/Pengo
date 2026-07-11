@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "kind": "Synth",
+  "name": "80s Saw Brass 2",
+  "category": "Brass",
+  "description": "Bright 80s-style saw brass with filter bloom, slight oscillator detune, velocity bite, and chorus width.",
+  "params": [
+    0.0,
+    1050.0,
+    0.14,
+    0.58,
+    0.045,
+    0.62,
+    0.018,
+    0.48,
+    0.82,
+    0.28,
+    0.78,
+
+    0.0,
+    0.0,
+
+    0.48,
+    0.32,
+
+    0.0,
+    0.001,
+
+    0.48,
+
+    0.0,
+    0.0,
+    7.0,
+    0.52,
+
+    4.2,
+    0.006,
+    0.025,
+
+    0.28,
+
+    0.38,
+    0.0,
+    0.0,
+    0.72
+  ],
+  "samples": []
+}

@@ -1,0 +1,302 @@
+# Pengo
+
+A rack-based mini-DAW for Linux, inspired by the workflow of Reason Studios' Reason. Built in Rust with [egui](https://github.com/emilk/egui) for the interface and [cpal](https://github.com/RustAudio/cpal) for audio.
+
+Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardware-style devices you patch together with cables, a track-based sequencer with a piano roll, and a console-style mixer - as an original, self-contained application. It is not affiliated with or endorsed by Reason Studios; all code, artwork and sounds are original.
+
+**📖 New here? The complete user guide is in [MANUAL.md](MANUAL.md)** - every device control, workflows from empty rack to exported stems, recipes, and troubleshooting.
+
+---
+
+## Contents
+
+1. [Features at a glance](#features-at-a-glance)
+2. [Building and running](#building-and-running)
+3. [The three work areas](#the-three-work-areas)
+4. [The Transport Panel](#the-transport-panel)
+5. [The Rack and its devices](#the-rack-and-its-devices)
+6. [The Sequencer and piano roll](#the-sequencer-and-piano-roll)
+7. [The Main Mixer](#the-main-mixer)
+8. [Playing with the computer keyboard](#playing-with-the-computer-keyboard)
+9. [Projects, export and files](#projects-export-and-files)
+10. [Keyboard shortcuts](#keyboard-shortcuts)
+11. [Architecture notes (for developers)](#architecture-notes-for-developers)
+12. [Current limitations and roadmap](#current-limitations-and-roadmap)
+
+---
+
+## Features at a glance
+
+- **Virtual rack** with 14 device types: instruments, effects and utilities stacked like hardware, each with an original skeuomorphic faceplate
+- **Front and rear rack views** - press Tab to flip the rack and patch audio cables between devices by dragging between jacks
+- **Real-time audio engine** - lock-free, allocation-free audio thread; the transport clock is sample-accurate and owned by the engine
+- **Sequencer** with tracks, drag-and-resize clips, a piano roll (grids from 1/4 down to 1/64 triplets, horizontal and vertical zoom, velocity lane, clickable audition keyboard) and live recording
+- **Sample playback** - load your own WAV / AIFF / MP3 / FLAC / OGG one-shots and instruments, including NN-XT-style key/velocity zone mapping in the Multi Sampler
+- **Patches and drumsets** - save any device's settings as a `.orpt` patch; drum devices also save sounds-only `.orkit` drumsets that swap kits without touching the pattern
+- **VST3 hosting** - run third-party VST3 instruments as rack devices with an auto-generated parameter panel, playable from the piano roll
+- **Console mixer** - 8 channel strips with faders, pan, mute/solo and live LED metering, plus a master section
+- **Any time signature** - 3/4, 5/4, 6/8, 7/8... the metronome, bar grid and clip snapping all follow
+- **Project save/load** (`.orsn` JSON files) and **WAV export**
+
+---
+
+## Building and running
+
+### Requirements
+
+- Linux (developed on ZorinOS 18 / Ubuntu-family; PipeWire or PulseAudio via ALSA)
+- [Rust](https://rustup.rs/) (stable toolchain)
+- ALSA development headers:
+
+```bash
+sudo apt install libasound2-dev
+```
+
+### Build
+
+```bash
+cargo build --release
+./target/release/pengo
+```
+
+The first build downloads and compiles all dependencies (a few minutes). Always use `--release` for actual music-making - debug builds may glitch under audio load.
+
+### Desktop launcher
+
+A desktop entry and icon are provided. To install them for your user:
+
+```bash
+mkdir -p ~/.local/share/icons/hicolor/512x512/apps ~/.local/share/applications
+cp assets/pengo-logo.webp ~/.local/share/icons/hicolor/512x512/apps/pengo.webp
+# then create ~/.local/share/applications/pengo.desktop pointing
+# Exec= at your target/release/pengo path (see repo history for a template)
+```
+
+Search "Pengo" in your app menu and pin it to the dash.
+
+---
+
+## The three work areas
+
+Following Reason's classic layout, the window is divided into three vertically stacked areas, each toggled with a function key:
+
+| Key | Area | What it does |
+|-----|------|--------------|
+| **F5** | Main Mixer | Console strips + master section |
+| **F6** | Rack | Devices, patching, sound design |
+| **F7** | Sequencer | Arrangement, piano roll, recording |
+
+Visible areas stack in that order with draggable dividers between them. By default the Rack and Sequencer are shown.
+
+---
+
+## The Transport Panel
+
+Always visible along the bottom:
+
+- **Transport buttons**: to-start, rewind, fast-forward, stop, play, record-arm. Pressing stop twice returns to the song start (a Reason habit)
+- **POS**: song position as bar.beat.sixteenth, driven by the audio engine's sample-accurate clock
+- **TEMPO**: 20-999 BPM, draggable, changeable during playback
+- **SIG**: time signature - drag the numerator (1-16), click the denominator to cycle 2/4/8/16. The metronome accents true downbeats; the sequencer's bars follow
+- **LOOP** with L/R locator readouts - playback wraps seamlessly at the loop end
+- **CLICK**: metronome on/off (accented downbeat, synthesized click)
+- **SNAP**: grid/snap division (1/4 down to 1/64, plus triplets - 1/64T included) for whichever instrument/track is currently selected in the Rack. Mirrors that track's piano-roll GRID setting
+
+---
+
+## The Rack and its devices
+
+Create devices from the **CREATE** menu in the Rack toolbar; the **FILE** menu beside it (New/Open/Save/Save As/Export Mix/Export Stems) mirrors the keyboard shortcuts. Instruments are automatically connected to the first free Main Mixer channel and receive a sequencer track. Right-click a device's faceplate to delete it. Click a faceplate to give the device **Master Keyboard Input** (orange outline) - notes from your computer keyboard go to it. Any patch/drumset/project/export failure, or a sample that won't load, pops a native error dialog rather than only printing to the terminal.
+
+### The rear of the rack
+
+Press **Tab** (or the FRONT/REAR button) to flip the rack. Every device shows its jacks; the fixed **Hardware Interface** at the top exposes 8 stereo input pairs - the Main Mixer channels. **Drag from jack to jack** to connect a cable (red = audio, yellow = CV); **right-click a jack** to unplug it. Incompatible or cycle-creating connections are refused. Re-patching is seamless during playback.
+
+### Instruments
+
+| Device | Description |
+|--------|-------------|
+| **Poly Synth** | Two-oscillator subtractive synth (PolyBLEP saw/square/sine): per-oscillator octave and fine tune/detune, oscillator mix, free-running or reset oscillator phase, TPT lowpass with full ADSR filter envelope, velocity-to-filter and key tracking, amp ADSR with velocity-to-amp, POLY / MONO (retrigger) / LEGA (legato) play modes with glide, LFO to pitch and cutoff, built-in stereo chorus. Frequency/time knobs have an exponential feel. A starter preset bank lives in `presets/poly_synth/` - load via right-click → Load Patch |
+| **Sampler** | NN-19-style pitched sample playback: load one audio file, set the root key, play it across the keyboard. Waveform display, ADSR, lowpass filter, 8 voices, 3 round-robin sample slots (consecutive notes cycle through loaded alternates) |
+| **Multi Sampler** | NN-XT-style zone engine: up to 16 zones, each with its own sample, key range, root key, velocity range, gain and 2 round-robin alternates (consecutive hits cycle the zone's loaded samples). A note plays every matching zone, so multisampled instruments (a piano sampled every few keys) and velocity layers (soft/hard samples on the same keys) both work, and combine. Global ADSR, filter and level. Patches store paths to your own audio files rather than embedding them, so map your own library and save a patch the same way (right-click → Save Patch) |
+| **Drum Sampler** | 8 one-shot sample channels from your own library, each with 2 round-robin alternates (consecutive hits cycle through loaded takes, NN-XT style). Per channel: level, pitch (±12 st), decay, choke group (open/closed hats cut each other). 32-step pattern sequencer with 1/16 or 1/32 resolution and adjustable pattern length (1-32 steps) for odd meters |
+| **Dr. Rex** | Loop slicer, Dr. Rex/Dr. Octo Rex-style: load one loop, it's auto-chopped into slices by onset detection (SENS controls how many). Slices map upward from ROOT, one per key - a key selects *which slice* plays, not its pitch (PITCH transposes the whole loop). The key one semitone below ROOT retriggers the whole loop; with SYNC on it's time-stretched to LEN beats at the song tempo with pitch preserved (WSOLA), off it plays back at its natural length. Filter + level, waveform display with slice markers |
+| **Plugin Host (VST3)** | Loads a VST3 instrument from `~/.vst3` or `/usr/lib/vst3`. Generic knob panel generated from the plugin's parameters; notes, velocity, tempo and transport state are forwarded. Plugin choice and knob settings persist in projects |
+| **Drum Machine** | 4 synthesized channels (kick/snare/hat/clap - no samples needed) with a 16-step sequencer |
+| **Tone Generator** | Simple sine/saw test source, useful for checking signal chains |
+
+### Effects
+
+| Device | Description |
+|--------|-------------|
+| **Digital Delay** | Stereo delay, 20-1000 ms, interpolated read so the time knob glides without clicks |
+| **Reverb** | Freeverb topology (8 combs + 4 allpasses per channel), size/damp/wet |
+| **2-Band EQ** | Two RBJ peaking bands, 40 Hz-16 kHz, ±15 dB |
+| **Compressor** | Feed-forward, stereo-linked; threshold/ratio/attack/release/makeup |
+
+### Utilities
+
+| Device | Description |
+|--------|-------------|
+| **Line Mixer 6:2** | Six stereo channels with level/pan/mute and a master - for submixing inside the rack |
+| **Gain Tool** | Simple stereo gain |
+
+All knobs: **drag vertically** to turn, **double-click** to reset to default.
+
+### Patches and drumsets
+
+Right-click any device's faceplate for **Save Patch...** / **Load Patch...** - a patch (`.orpt`, human-readable JSON) captures the device's full settings, including its sample slots or VST3 plugin choice. Loading requires the same device type, so a Poly Synth patch won't land on a Delay. The loaded patch's name shows on an LCD under the device name (and persists in projects). Build yourself a library of go-to sounds and recall them in any project.
+
+Drum devices additionally offer **Save Drumset... / Load Drumset...** (`.orkit`): a drumset is the *sounds only* - samples plus channel level/pitch/decay/choke - without the step pattern, so you can swap kits under a beat you've already programmed. (A full patch, by contrast, includes the pattern.)
+
+### Loading samples
+
+Sampler, Multi Sampler, Drum Sampler and Dr. Rex slots show a **LOAD...** button (light brushed-metal fill, right-click clears). Supported formats: WAV, AIFF, MP3, FLAC, OGG. Projects store file *paths* (like Reason patches) - the audio is reloaded from disk when a project opens, so keep your library folders in place.
+
+---
+
+## The Sequencer and piano roll
+
+### Tracks and clips
+
+Every playable device automatically gets a track (delete the device, the track goes too). Click a track header to give its device keyboard input.
+
+In the **arrange area**:
+
+- **Double-click empty space** on a track: create a one-bar clip and open it for editing
+- **Click a clip** to select it (white outline), then **Ctrl+C** to copy, **Ctrl+V** to paste at the playhead's bar - onto the *selected track*, so a bassline can be pasted onto a different instrument - or **Ctrl+D** to duplicate it right after itself (fast loop building)
+- **Drag a clip** to move it (snaps to beats)
+- **Drag a clip's right edge** to make it any length you need (the cursor changes to a resize arrow)
+- **Double-click a clip** to open it in the editor; **right-click** deletes it
+- Click or drag in the **ruler** to move the playhead; the loop region shows as an orange band
+
+### The piano roll editor
+
+Opens below the arrange area:
+
+- A **playable piano keyboard** runs down the left edge - click a key to hear that note on the clip's device (drum channels, sampler zones, synth notes, plugin notes); drag up/down for a glissando. Perfect for finding which key holds which sample
+- **Draw notes** by clicking (one grid cell) or click-dragging (longer notes); **right-click erases**. Notes brighten with velocity
+- **Select groups of notes**: Shift+drag a rubber band around them (Shift+click toggles single notes). Selected notes get white outlines. **Ctrl+C** copies the selection, **Ctrl+V** pastes it into the open clip at the playhead (grid-snapped; pitch preserved) - build reusable chords and melodies. **Delete/Backspace** removes the selection (or the selected clip when no notes are selected)
+- **GRID** selector: 1/4, 1/8, 1/16, 1/32, 1/64 - each with a triplet variant (1/8T ... 1/64T). Strong grid lines always mark the true beats and bars of your time signature, even on triplet grids. Changing grid never moves existing notes. It's a per-track setting, saved with the project, and mirrors the **SNAP** selector in the Transport for whichever instrument/track is currently selected
+- **Zoom**: Ctrl+scroll = horizontal, Ctrl+Shift+scroll = vertical; or use the ZOOM H/V fields in the header
+- **+BAR / −BAR** buttons change the clip length in whole bars
+- **Velocity lane** at the bottom (scrolls in sync): each note shows a bar; click or drag to shape velocities. Poly Synth, Sampler and VST3 plugins respond
+
+### Recording
+
+1. Select an instrument (click its device or track)
+2. Arm **⏺**, press **Space**
+3. Play the computer keyboard - when you stop, the take becomes a clip on that track, snapped to bar boundaries, ready to tidy in the piano roll
+
+---
+
+## The Main Mixer
+
+Eight console strips (one per Hardware Interface stereo pair) plus the Master Section:
+
+- Each strip shows the device feeding it, with **pan**, a **fader** (unity marked at 0.8, double-click resets), **M**ute, **S**olo, and a live **LED meter** fed by peaks measured on the audio thread
+- Each strip's border is tinted to match its feeding device's own faceplate colour from the Rack, and a groove divider separates every strip - the fastest way to spot "which fader is my synth" across a full mixer without reading labels
+- **M**/**S** light up as filled buttons (not just coloured text) when active, so mute/solo state is unmistakable at a glance
+- **Solo** works console-style: soloing any channel silences the others (click-free, smoothed)
+- The **Master Section** has the master fader and stereo L/R meters
+
+Strip processing (smoothed gains, equal-power pan) runs inside the audio engine.
+
+---
+
+## Playing with the computer keyboard
+
+Two octaves, laid out like a piano:
+
+```
+ black keys:   S D   G H J     2 3   5 6 7
+ white keys:  Z X C V B N M   Q W E R T Y U I
+ notes:       C3............  C4..............C5
+```
+
+Drum devices also audition from keys (Drum Sampler channels sit on C2-G2; Drum Machine pads on C2/D2/F#2/D#2). Notes route to whichever device holds Master Keyboard Input. Dr. Rex is the exception to "key = pitch": ROOT..ROOT+N-1 each select a *slice*, and ROOT-1 retriggers the whole loop.
+
+---
+
+## Projects, export and files
+
+- **Projects** save as `.orsn` files - human-readable JSON containing every device and knob setting, all cables, clips, notes and velocities, tempo, time signature, per-track snap, loop, and the full mixer state. Sample and plugin references are stored as paths
+- All of the above are also on the Rack's **FILE** menu, next to CREATE
+- **WAV export** (Ctrl+E) bounces the whole song offline - all devices, effects, drum patterns and mixer settings - to a 16-bit stereo WAV, with a 2-second tail for reverbs to ring out. The render length covers your clips or the loop region, whichever is longer
+- **Stem export** (Ctrl+Shift+E) writes the mix *plus* one WAV per connected mixer channel in a single render pass, named after the feeding device (`song - CH1 Poly Synth 1.wav`, ...). Stems are post-fader/pan/mute but pre-master - the standard convention for mixing elsewhere
+- Older project files remain loadable as the app grows (new device parameters are padded with defaults on load)
+
+---
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+|----------|--------|
+| F5 / F6 / F7 | Toggle Mixer / Rack / Sequencer |
+| Tab | Flip rack front/rear |
+| Space | Play / stop |
+| L | Loop on/off |
+| Ctrl+N | New project |
+| Ctrl+O | Open project |
+| Ctrl+S | Save (Ctrl+Shift+S: save as) |
+| Shift+drag / Shift+click | Select notes in the piano roll (rubber band / toggle) |
+| Ctrl+C / Ctrl+V | Copy / paste the note selection, or the selected clip |
+| Ctrl+D | Duplicate selected clip after itself |
+| Delete / Backspace | Delete note selection (or selected clip) |
+| Ctrl+E | Export WAV mix |
+| Ctrl+Shift+E | Export mix + per-channel stems |
+| Ctrl+scroll | Piano roll horizontal zoom |
+| Ctrl+Shift+scroll | Piano roll vertical zoom |
+| Z-M, Q-I rows | Play notes |
+
+---
+
+## Architecture notes (for developers)
+
+The codebase is organised as one module per concern:
+
+```
+src/
+  main.rs        entry point, window/icon setup
+  app.rs         top-level state, layout, key handling, file actions
+  engine.rs      the audio thread: cpal callback, transport clock,
+                 metronome, mixer strips, command/graph/song rings
+  graph.rs       rack model + compiled audio graph
+  song.rs        tracks/clips/notes + compiled event list
+  project.rs     .orsn save/load (serde)
+  export.rs      offline WAV renderer
+  sample.rs      audio file decoding (symphonia) + sample cache
+  plugin_host.rs VST3 discovery and instance loading (vst3-host crate)
+  devices/       one module per rack device (DSP + faceplate UI)
+  rack_ui.rs / seq_ui.rs / mixer_ui.rs   the three areas
+  transport.rs   transport panel
+  widgets.rs     hardware-style controls (knobs, faders, jacks, meters)
+  theme.rs       colour palette
+```
+
+Key design decisions:
+
+- **The audio thread never allocates, locks or touches the filesystem.** The UI communicates through lock-free ring buffers (commands, compiled graphs, compiled songs); state flows back through atomics (position, playing, meter peaks)
+- **Topology edits compile a new graph on the UI thread** (topological sort, preallocated buffers) and swap it in atomically. Device DSP state survives the swap by matching device ids and box-swapping; discarded graphs are returned to the UI thread for deallocation
+- **Parameters are a flat `Vec<f32>` per device**, mirrored UI-side (source of truth) and pushed as commands. Sample/plugin references live in per-device "slots" persisted as paths
+- **Song playback** compiles clips into a beat-sorted event list; the engine walks it with a cursor, reseeking on seek/loop/edit
+
+Tests (`cargo test`) cover project round-trips, audio decoding, offline export rendering, and (when a VST3 is installed) end-to-end plugin hosting.
+
+---
+
+## Current limitations and roadmap
+
+Honest list of what's not there yet:
+
+- **No undo** - save often (Ctrl+S is cheap)
+- **VST3 plugin GUIs are not embedded** - plugins get a generic knob panel (first 64 parameters). GUI embedding is a possible future phase
+- **No MIDI hardware input yet** - the computer keyboard is the only live input (MIDI infrastructure is next on the roadmap)
+- **No audio-track recording** - Pengo sequences instruments; it doesn't record microphones
+- Rack cable edits briefly reload any VST3 plugin in the rack (settings survive)
+- CV patching exists in the framework but only one device exposes a CV port so far
+- **Dr. Rex has no manual slice editing** - slices are sensitivity-driven auto-detection only, no adding/deleting/moving individual markers yet
+
+## A note on legality and content
+
+Pengo imitates a *workflow*, not a product: all code and artwork are original, no Reason assets, samples, patches or graphics are included, and you supply your own sample content. Do not use it to redistribute sounds you don't have rights to.
