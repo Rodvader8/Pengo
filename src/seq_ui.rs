@@ -47,6 +47,51 @@ enum ClipDrag {
     Resize,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum NoteEdge {
+    Left,
+    Right,
+}
+
+/// Snapshot of one note's (index, orig start, orig length) at drag-start.
+type NoteSnapshot = Vec<(usize, f64, f64)>;
+
+/// Trim one edge of a note by `delta` beats, keeping the other edge fixed.
+/// Clamped so length never drops below `min_len` and start never goes
+/// negative - applied per-note so a uniform group delta (see `drag_note`)
+/// can't corrupt a chord whose notes have different lengths.
+fn resize_edge(orig_start: f64, orig_length: f64, delta: f64, edge: NoteEdge, min_len: f64) -> (f64, f64) {
+    match edge {
+        NoteEdge::Left => {
+            let end = orig_start + orig_length;
+            let new_start = (orig_start + delta).clamp(0.0, end - min_len);
+            (new_start, end - new_start)
+        }
+        NoteEdge::Right => {
+            let new_end = (orig_start + orig_length + delta).max(orig_start + min_len);
+            (orig_start, new_end - orig_start)
+        }
+    }
+}
+
+/// Move a note by a beat/semitone delta. Each note clamps independently
+/// (start >= 0, key within [key_lo, key_hi]) - same "no group-wide
+/// distortion, just per-note safety" philosophy as `resize_edge`.
+fn move_note(orig_start: f64, orig_key: u8, delta_beat: f64, delta_key: i32, key_lo: u8, key_hi: u8) -> (f64, u8) {
+    let new_start = (orig_start + delta_beat).max(0.0);
+    let new_key = (orig_key as i32 + delta_key).clamp(key_lo as i32, key_hi as i32) as u8;
+    (new_start, new_key)
+}
+
+/// A drag-in-progress on one or more notes: resizing an edge, or moving
+/// (start + pitch). Both hold a drag-start snapshot so per-frame deltas
+/// come from a stable origin rather than accumulating rounding error.
+enum NoteDrag {
+    Resize(NoteEdge, NoteSnapshot),
+    /// `anchor` is the press position; `notes` is (index, orig start, orig key).
+    Move { anchor: Pos2, notes: Vec<(usize, f64, u8)> },
+}
+
 pub struct SeqUi {
     pub open_clip: Option<(DeviceId, usize)>,
     /// Clip highlighted by a single click (copy/duplicate target).
@@ -65,6 +110,8 @@ pub struct SeqUi {
     last_open: Option<(DeviceId, usize)>,
     drag_clip: Option<(DeviceId, usize, ClipDrag)>,
     pending_note: Option<(u8, usize)>,
+    /// Note edge-resize or body-move in progress, see `NoteDrag`.
+    drag_note: Option<NoteDrag>,
     /// Key currently sounding from a click on the piano gutter.
     audition: Option<u8>,
     /// Piano-roll zoom (Ctrl+scroll horizontal, Ctrl+Shift+scroll vertical).
@@ -85,6 +132,7 @@ impl Default for SeqUi {
             last_open: None,
             drag_clip: None,
             pending_note: None,
+            drag_note: None,
             audition: None,
             zoom_x: 1.0,
             zoom_y: 1.0,
@@ -148,8 +196,13 @@ impl SeqUi {
     }
 
     /// Ctrl+V with notes on the clipboard and an open editor: paste into
-    /// the open clip at the playhead (if inside the clip, grid-snapped),
-    /// else at the clip start. Returns true if it handled the paste.
+    /// the open clip at the playhead (grid-snapped, clip-relative). This is
+    /// how notes/chords move to "another part of the song" in this editor
+    /// (one part open at a time, Reason-style): copy in part A, open part B
+    /// (any track), paste - `note_clipboard` survives switching the open
+    /// clip. If the playhead sits past the clip's current end, the clip
+    /// grows to fit rather than silently snapping the paste back to 0.
+    /// Returns true if it handled the paste.
     pub fn paste_notes(&mut self, song: &mut Song, playhead: f64) -> bool {
         if !self.last_copy_notes || self.note_clipboard.is_empty() {
             return false;
@@ -163,18 +216,17 @@ impl SeqUi {
         let Some(clip) = self.open_clip_mut(song) else {
             return false;
         };
-        let rel = playhead - clip.start;
-        let at = if rel >= 0.0 && rel < clip.length {
-            (rel / div).round() * div
-        } else {
-            0.0
-        };
+        let rel = (playhead - clip.start).max(0.0);
+        let at = (rel / div).round() * div;
         let first_new = clip.notes.len();
+        let mut end = clip.length;
         for note in clipboard {
             let mut n = note;
             n.start += at;
+            end = end.max(n.start + n.length);
             clip.notes.push(n);
         }
+        clip.length = end;
         // Select the pasted notes so Delete/copy applies to them.
         self.note_selection = (first_new..clip.notes.len()).collect();
         true
@@ -294,7 +346,7 @@ impl SeqUi {
         ui.allocate_ui(vec2(ui.available_width(), arrange_h), |ui| {
             ui.set_min_height(arrange_h);
             ui.horizontal_top(|ui| {
-                self.track_list(song, rack, selected, arrange_h, ui);
+                changed |= self.track_list(song, rack, selected, arrange_h, ui);
                 egui::ScrollArea::horizontal()
                     .id_salt("arrange_scroll")
                     .auto_shrink([false, false])
@@ -314,12 +366,13 @@ impl SeqUi {
 
     fn track_list(
         &mut self,
-        song: &Song,
+        song: &mut Song,
         rack: &Rack,
         selected: &mut Option<DeviceId>,
         height: f32,
         ui: &mut Ui,
-    ) {
+    ) -> bool {
+        let mut changed = false;
         ui.vertical(|ui| {
             ui.set_width(LIST_W);
             ui.set_min_height(height);
@@ -331,13 +384,25 @@ impl SeqUi {
                         .color(theme::TEXT_DIM),
                 );
             }
-            for track in &song.tracks {
+            for track in &mut song.tracks {
                 let Some(device) = rack.device(track.device) else {
                     continue;
                 };
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(LIST_W - 4.0, TRACK_H - 4.0), Sense::click());
-                if response.clicked() {
+                // CV toggle sits at the row's right edge - excluded from
+                // the row's own click-to-select below it, same pattern as
+                // rack_ui.rs's fold arrow vs. its background click (two
+                // overlapping raw Sense::click() regions don't resolve by
+                // z-order on their own).
+                // 44x20 matches widgets::toggle_button's own min_size exactly,
+                // so the button fills this rect with no overflow/clipping.
+                let cv_rect = Rect::from_center_size(
+                    rect.right_center() + vec2(-24.0, 0.0),
+                    vec2(44.0, 20.0),
+                );
+                let click_pos = ui.input(|i| i.pointer.interact_pos());
+                if response.clicked() && !click_pos.is_some_and(|p| cv_rect.contains(p)) {
                     *selected = Some(track.device);
                 }
                 let is_selected = *selected == Some(track.device);
@@ -371,9 +436,23 @@ impl SeqUi {
                     egui::FontId::proportional(11.0),
                     theme::TEXT,
                 );
+                let mut cv_on = track.via_cv;
+                let mut cv_child = ui.new_child(egui::UiBuilder::new().max_rect(cv_rect));
+                if crate::widgets::toggle_button(&mut cv_child, &mut cv_on, "CV")
+                    .on_hover_text(
+                        "Deliver this track's notes as a SEQ CV/GATE signal instead of \
+                         directly - monophonic (last note wins), for testing/using a Player \
+                         or another CV device cabled into the target's SEQ CV/GATE input",
+                    )
+                    .changed()
+                {
+                    track.via_cv = cv_on;
+                    changed = true;
+                }
                 ui.add_space(4.0);
             }
         });
+        changed
     }
 
     fn arrange(
@@ -905,12 +984,54 @@ impl SeqUi {
                         n.key == key && beat >= n.start && beat < n.start + n.length
                     })
                 };
+                // Hit-test a note's left/right edge (resize handle) within
+                // a small pixel margin - checked before falling back to
+                // note_at's whole-note hit test.
+                const EDGE_PX: f32 = 5.0;
+                let edge_at = |clip: &Clip, pos: Pos2| -> Option<(usize, NoteEdge)> {
+                    let row = ((pos.y - rect.top()) / row_h).floor();
+                    if row < 0.0 || row as usize >= rows {
+                        return None;
+                    }
+                    let key = KEY_HI - row as u8;
+                    clip.notes.iter().enumerate().find_map(|(ni, note)| {
+                        if note.key != key {
+                            return None;
+                        }
+                        let nr = note_rect_of(note);
+                        if (pos.x - nr.left()).abs() <= EDGE_PX {
+                            Some((ni, NoteEdge::Left))
+                        } else if (pos.x - nr.right()).abs() <= EDGE_PX {
+                            Some((ni, NoteEdge::Right))
+                        } else {
+                            None
+                        }
+                    })
+                };
 
                 let pointer = response.interact_pointer_pos();
                 if let Some(pos) = pointer {
                     let pressed = ui.input(|i| i.pointer.primary_pressed());
                     let released = ui.input(|i| i.pointer.primary_released());
                     let shift = ui.input(|i| i.modifiers.shift);
+
+                    let cursor = match &self.drag_note {
+                        Some(NoteDrag::Resize(..)) => Some(egui::CursorIcon::ResizeHorizontal),
+                        Some(NoteDrag::Move { .. }) => Some(egui::CursorIcon::Grabbing),
+                        None if shift => None,
+                        None if edge_at(clip, pos).is_some() => {
+                            Some(egui::CursorIcon::ResizeHorizontal)
+                        }
+                        None if cell_at(pos)
+                            .is_some_and(|(key, col)| note_at(clip, key, col).is_some()) =>
+                        {
+                            Some(egui::CursorIcon::Grab)
+                        }
+                        None => None,
+                    };
+                    if let Some(cursor) = cursor {
+                        ui.ctx().set_cursor_icon(cursor);
+                    }
 
                     // Shift: rubber-band selection (or click-toggle).
                     if shift && pressed && pos.x >= grid_left {
@@ -958,16 +1079,105 @@ impl SeqUi {
                         }
                     }
 
-                    if !shift && self.band.is_none() && pressed
-                        && let Some((key, col)) = cell_at(pos)
-                    {
-                        if let Some(ni) = note_at(clip, key, col) {
-                            clip.notes.remove(ni);
-                            // Indices shifted; the selection is stale.
-                            self.note_selection.clear();
+                    if !shift && self.band.is_none() && pressed {
+                        if let Some((ni, edge)) = edge_at(clip, pos) {
+                            // Grabbing an edge inside a multi-note selection
+                            // trims the whole group together; otherwise it
+                            // trims (and selects) just this one note.
+                            let affected = if self.note_selection.len() > 1
+                                && self.note_selection.contains(&ni)
+                            {
+                                self.note_selection.clone()
+                            } else {
+                                self.note_selection = vec![ni];
+                                vec![ni]
+                            };
+                            let snapshot = affected
+                                .into_iter()
+                                .filter_map(|i| clip.notes.get(i).map(|n| (i, n.start, n.length)))
+                                .collect();
+                            self.drag_note = Some(NoteDrag::Resize(edge, snapshot));
+                        } else if let Some((key, col)) = cell_at(pos) {
+                            if let Some(ni) = note_at(clip, key, col) {
+                                // Select (preserving a multi-selection this
+                                // note belongs to) and arm a move - a plain
+                                // click with no drag is a zero-delta move,
+                                // so this is also how you select a note.
+                                // To delete: select, then Delete/Backspace.
+                                let affected = if self.note_selection.len() > 1
+                                    && self.note_selection.contains(&ni)
+                                {
+                                    self.note_selection.clone()
+                                } else {
+                                    self.note_selection = vec![ni];
+                                    vec![ni]
+                                };
+                                let snapshot = affected
+                                    .into_iter()
+                                    .filter_map(|i| clip.notes.get(i).map(|n| (i, n.start, n.key)))
+                                    .collect();
+                                self.drag_note = Some(NoteDrag::Move { anchor: pos, notes: snapshot });
+                            } else {
+                                self.pending_note = Some((key, col));
+                            }
+                        }
+                    }
+                    // Apply an in-progress edge trim or note move.
+                    if let Some(drag) = &self.drag_note {
+                        match drag {
+                            // Same beat delta for every affected note
+                            // (derived from the grabbed note's snapped
+                            // edge), each clamped independently so a chord
+                            // with differing note lengths can't be
+                            // corrupted.
+                            NoteDrag::Resize(edge, snapshot) => {
+                                let edge = *edge;
+                                if let Some(&(_, primary_start, primary_length)) = snapshot.first() {
+                                    let pointer_beat = ((pos.x - grid_left) / px_per_beat) as f64;
+                                    let snapped = (pointer_beat / div).round() * div;
+                                    let primary_end = primary_start + primary_length;
+                                    let delta = match edge {
+                                        NoteEdge::Left => {
+                                            snapped.clamp(0.0, primary_end - div) - primary_start
+                                        }
+                                        NoteEdge::Right => {
+                                            snapped.max(primary_start + div) - primary_end
+                                        }
+                                    };
+                                    for &(ni, orig_start, orig_length) in snapshot {
+                                        if let Some(note) = clip.notes.get_mut(ni) {
+                                            let (new_start, new_length) =
+                                                resize_edge(orig_start, orig_length, delta, edge, div);
+                                            note.start = new_start;
+                                            note.length = new_length;
+                                        }
+                                    }
+                                }
+                            }
+                            // Same beat/semitone delta for every affected
+                            // note (from the press point to the current
+                            // pointer position), each clamped independently
+                            // (start >= 0, key in range).
+                            NoteDrag::Move { anchor, notes } => {
+                                let delta_beat = (((pos.x - anchor.x) / px_per_beat) as f64
+                                    / div)
+                                    .round()
+                                    * div;
+                                let delta_key = ((anchor.y - pos.y) / row_h).round() as i32;
+                                for &(ni, orig_start, orig_key) in notes {
+                                    if let Some(note) = clip.notes.get_mut(ni) {
+                                        let (new_start, new_key) = move_note(
+                                            orig_start, orig_key, delta_beat, delta_key, KEY_LO, KEY_HI,
+                                        );
+                                        note.start = new_start;
+                                        note.key = new_key;
+                                    }
+                                }
+                            }
+                        }
+                        if released {
+                            self.drag_note = None;
                             changed = true;
-                        } else {
-                            self.pending_note = Some((key, col));
                         }
                     }
                     // Preview while dragging out a new note.
@@ -1009,6 +1219,7 @@ impl SeqUi {
                 }
                 if ui.input(|i| i.pointer.primary_released()) {
                     self.pending_note = None;
+                    self.drag_note = None;
                 }
             });
 
@@ -1079,5 +1290,147 @@ impl SeqUi {
             });
 
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::Track;
+
+    #[test]
+    fn resize_edge_left_trims_start_and_clamps_to_min_len() {
+        // Note spans [2, 6) (start=2, length=4). Trim the left edge in by
+        // 1 beat: start moves to 3, length shrinks to 3, end (6) unchanged.
+        let (start, length) = resize_edge(2.0, 4.0, 1.0, NoteEdge::Left, 0.25);
+        assert_eq!((start, start + length), (3.0, 6.0));
+
+        // A delta that would collapse the note past min_len clamps instead.
+        let (start, length) = resize_edge(2.0, 4.0, 10.0, NoteEdge::Left, 0.25);
+        assert_eq!(length, 0.25);
+        assert_eq!(start + length, 6.0); // end still fixed
+
+        // A delta that would push start negative clamps to 0.
+        let (start, _) = resize_edge(2.0, 4.0, -5.0, NoteEdge::Left, 0.25);
+        assert_eq!(start, 0.0);
+    }
+
+    #[test]
+    fn resize_edge_right_trims_end_and_clamps_to_min_len() {
+        // Note spans [2, 6). Extend the right edge out by 2 beats: end
+        // moves to 8, start (2) unchanged.
+        let (start, length) = resize_edge(2.0, 4.0, 2.0, NoteEdge::Right, 0.25);
+        assert_eq!((start, start + length), (2.0, 8.0));
+
+        // A delta that would collapse the note past min_len clamps instead.
+        let (start, length) = resize_edge(2.0, 4.0, -10.0, NoteEdge::Right, 0.25);
+        assert_eq!(start, 2.0);
+        assert_eq!(length, 0.25);
+    }
+
+    #[test]
+    fn move_note_shifts_time_and_pitch_together() {
+        let (start, key) = move_note(2.0, 60, 1.5, 3, KEY_LO, KEY_HI);
+        assert_eq!((start, key), (3.5, 63));
+    }
+
+    #[test]
+    fn move_note_clamps_start_to_zero_and_key_to_range() {
+        // A large negative beat delta clamps start at 0, not negative.
+        let (start, _) = move_note(1.0, 60, -5.0, 0, KEY_LO, KEY_HI);
+        assert_eq!(start, 0.0);
+
+        // A key delta pushing past either bound clamps to that bound.
+        let (_, key) = move_note(0.0, KEY_HI, 0.0, 5, KEY_LO, KEY_HI);
+        assert_eq!(key, KEY_HI);
+        let (_, key) = move_note(0.0, KEY_LO, 0.0, -5, KEY_LO, KEY_HI);
+        assert_eq!(key, KEY_LO);
+    }
+
+    fn song_with_two_tracks() -> (Song, DeviceId, DeviceId) {
+        let (a, b): (DeviceId, DeviceId) = (1, 2);
+        let song = Song {
+            tracks: vec![
+                Track {
+                    device: a,
+                    clips: vec![Clip {
+                        start: 0.0,
+                        length: 4.0,
+                        notes: vec![
+                            Note { key: 60, start: 0.0, length: 1.0, velocity: 1.0 },
+                            Note { key: 64, start: 1.0, length: 1.0, velocity: 1.0 },
+                        ],
+                    }],
+                    snap: 0.25,
+                    via_cv: false,
+                },
+                Track {
+                    device: b,
+                    clips: vec![Clip { start: 0.0, length: 4.0, notes: Vec::new() }],
+                    snap: 0.25,
+                    via_cv: false,
+                },
+            ],
+        };
+        (song, a, b)
+    }
+
+    #[test]
+    fn paste_notes_survives_switching_the_open_clip() {
+        // Copy a 2-note selection from track A's clip, then "open" track
+        // B's clip (mirroring double-clicking a different part) and
+        // paste - the clipboard must not be tied to the clip it came from.
+        let (mut song, a, b) = song_with_two_tracks();
+        let mut seq = SeqUi {
+            open_clip: Some((a, 0)),
+            note_selection: vec![0, 1],
+            ..Default::default()
+        };
+        seq.copy_selected(&song);
+        assert!(seq.last_copy_notes);
+
+        seq.open_clip = Some((b, 0));
+        let pasted = seq.paste_notes(&mut song, 0.0);
+        assert!(pasted);
+
+        let a_notes = &song.tracks[0].clips[0].notes;
+        let b_notes = &song.tracks[1].clips[0].notes;
+        assert_eq!(a_notes.len(), 2, "source clip must be untouched");
+        assert_eq!(b_notes.len(), 2, "notes landed in the newly opened clip");
+    }
+
+    #[test]
+    fn paste_notes_grows_the_clip_when_pasting_past_its_end() {
+        let (mut song, a, _b) = song_with_two_tracks();
+        let mut seq = SeqUi {
+            open_clip: Some((a, 0)),
+            note_selection: vec![0, 1], // spans beats [0, 2)
+            ..Default::default()
+        };
+        seq.copy_selected(&song);
+
+        // Paste at beat 3.5 (rel = 3.5, past the clip's length of 4 once
+        // the 2-beat-long phrase is added: 3.5 + 2 = 5.5).
+        seq.paste_notes(&mut song, 3.5);
+        let clip = &song.tracks[0].clips[0];
+        assert_eq!(clip.length, 5.5, "clip grows to fit the pasted phrase");
+        assert_eq!(clip.notes.len(), 4);
+    }
+
+    #[test]
+    fn paste_notes_clamps_a_playhead_before_the_clip_start() {
+        let (mut song, a, _b) = song_with_two_tracks();
+        let mut seq = SeqUi {
+            open_clip: Some((a, 0)),
+            note_selection: vec![0],
+            ..Default::default()
+        };
+        seq.copy_selected(&song);
+
+        seq.paste_notes(&mut song, -3.0);
+        let clip = &song.tracks[0].clips[0];
+        // Playhead before the clip start clamps to the clip's own start (0),
+        // not to some arbitrary earlier position.
+        assert_eq!(clip.notes[2].start, 0.0);
     }
 }

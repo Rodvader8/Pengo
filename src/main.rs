@@ -3,6 +3,8 @@ mod devices;
 mod engine;
 mod export;
 mod graph;
+mod midi_export;
+mod midi_import;
 mod mixer_ui;
 mod plugin_host;
 mod project;

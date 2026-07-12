@@ -96,6 +96,7 @@ Left to right:
   - **Save Patch... / Load Patch...** - the device's complete settings (`.orpt`)
   - **Save Drumset... / Load Drumset...** (drum devices) - sounds only, pattern untouched (`.orkit`)
   - **Delete Device**
+- **▾/▸ fold arrow** (top-right of every faceplate) → collapses a large panel (Multi Sampler, Drum Sampler, Dr. Octo Rex, Plugin Host, and any other multi-row device) down to a 1U strip with just the name and patch display; click again (▸) to unfold. Rear jacks and cables are unaffected either way - only the front control panel hides. The fold state saves with the project
 - Knobs: **drag vertically** to turn, **double-click** to reset. Frequency and time knobs respond exponentially - fine control at the musical end of the range
 - Any file failure (patch/drumset/project/export that can't be read or written, or a sample that fails to load) pops a native error dialog - it isn't just a console message you could miss
 
@@ -129,6 +130,25 @@ Two-oscillator subtractive synthesizer, 8 voices. Each section below (OSC1, OSC2
 - **LEVEL**
 
 A starter preset bank ships in `presets/poly_synth/` - basses, pads, brass, strings, pluck, lead, keys. Right-click → Load Patch.
+
+**80s pop/R&B bank** (20 additional patches, same folder): Poly Synth is subtractive, so these are "inspired by" patches, not exact recreations of the DX7/Fairlight/Oberheim/Synclavier gear on the original records - but they get into the same territory:
+
+| Category | Patches | Reference |
+|---|---|---|
+| Brass | Prince 1999 OB Brass, Absolute Pop Brass, LeMans Pop Brass, Higher Than High Stab | Oberheim-style stabs (Prince's *1999*) and glossier pop/funk brass (Scritti Politti's *Absolute*, David Gamson's *Tony LeMans* production) |
+| Strings | 1999 Omni Layer | ARP Omni-style string layer to sit under the Prince brass |
+| Keys | Wood Beez Gloss Keys, Tony Gloss Keys, Gamson Glass Comp | Glossy digital-pop keyboard comps (Scritti Politti's *Wood Beez*, Gamson's *Tony LeMans* keyboard work) |
+| Pluck | Absolute Digital Pluck, Gamson Digital Pluck | Sharp, sequenced, hyper-clean 80s pop plucks |
+| Lead | Minneapolis Saw Lead | Bright mono Prince/Oberheim-era lead - play legato with overlaps to hear the glide |
+| Pad | Cupid Glass Pad, Gamson Silk Pad | Polished glossy 80s pads for layering under brass/keys |
+| Bass | Absolute Rubber Bass, Absolute Pop Slap Bass, Absolute Sequencer Bass, Absolute Round Low Bass, Gamson R&B Pop Bass, Paisley Digital Funk Bass | Tight, percussive 80s synth-funk bass - see *Playing the 80s bass patches* below |
+| FX | Machine Groove Sweep | Sequenced sweep texture for intros/transitions/fills |
+
+**Playing the 80s bass patches**: these are built for MONO play mode with short, clipped notes - they're meant to behave almost like a drum part with pitch, not a sustained bassline. Quantise tightly, keep notes short (the silence between them is part of the sound), use velocity accents, and avoid long releases. A simple pattern to try: root - octave - rest - fifth - root - rest - octave - approach note. Start with **Absolute Rubber Bass** (more musical/usable), then compare against **Absolute Pop Slap Bass** (more obviously "80s pop-funk").
+
+**Layering tip**: several of these are designed to stack. For a Prince-style chord sound: Prince 1999 OB Brass + 1999 Omni Layer (quieter) on a second track, optionally a short room reverb or stereo delay. For a Scritti/Gamson-style glossy stab: Absolute Pop Brass (or LeMans Pop Brass) + a Gloss Keys patch (quieter) + a Digital Pluck used only on accents. Keep the playing tight and syncopated - the rhythm and layering do as much work as the patch itself.
+
+**Rear panel: SEQ CV + SEQ GATE** - a note input you cable, same idea as Reason's "Sequencer Control" jack. Every instrument in the rack has this pair now (Sampler, Multi Sampler, Drum Sampler, Dr. Rex, Dr. Octo Rex, Plugin Host, Drum Machine included - not just Poly Synth). A rising edge on GATE triggers a note (pitch from CV, gate's own level as velocity); a falling edge releases it, where the instrument supports release at all (one-shot instruments like Drum Sampler/Drum Machine just retrigger, same as a keyboard hit). Cable Matrix Pattern Sequencer's CV OUT/GATE OUT in to drive any instrument from a step pattern instead of - or alongside - the keyboard/piano roll. This is the groundwork for Players (Note Echo, arpeggiators, chord tools): once a real Player device exists, it'll sit in this same cable, transforming the CV/gate signal before it reaches an instrument's input.
 
 ### Sampler (instrument)
 
@@ -178,7 +198,7 @@ Use the piano roll's **clickable keyboard** to audition where your split points 
 
 ### Dr. Rex (instrument)
 
-Loop slicer, Dr. Rex/Dr. Octo Rex-style: load one loop and it's automatically chopped into slices by onset detection - no manual slicing needed to get started.
+Loop slicer: load one loop and it's automatically chopped into slices by onset detection - no manual slicing needed to get started.
 
 - **LOAD...** any WAV/AIFF/MP3/FLAC/OGG. The waveform display shows an orange marker at every detected slice boundary, with a running "N slices" count underneath
 - **SENS** - onset-detection sensitivity. Higher finds more, smaller slices; the markers update live as you drag it. Changing SENS recomputes the slices (like loading a new sample, it triggers a graph recompile)
@@ -187,10 +207,22 @@ Loop slicer, Dr. Rex/Dr. Octo Rex-style: load one loop and it's automatically ch
 - **FILT**: **CUTOFF/RES** lowpass, shared by slices and the whole-loop trigger
 - **LOOP**: **LEN (beats)** sets the target length for the whole-loop trigger; **SYNC** on time-stretches the loop to fit LEN beats at the song tempo with pitch preserved (a WSOLA time-stretcher, the same technique used in professional loop players - it changes duration without the pitch-shifting side effect a simple speed change would cause); off, the loop plays at its natural recorded length
 - **LEVEL**
+- **MANUAL** - switch from auto-detection to hand-editable slices. The first time you turn it on (or whenever you press **DETECT**), it seeds the slice list from a fresh auto-detect pass at the current SENS, so you're always editing from a sensible starting point. Once on: **click** empty waveform to add a marker, **drag** a marker to move it, **right-click** a marker to remove it. Turning MANUAL back off returns to live SENS-driven auto-detection without discarding your edits - they're still there next time you switch back on
 
 **The key one semitone below ROOT** (ROOT-1) retriggers the *whole loop* from the start, instead of a single slice - this is the one fixed, always-available trigger regardless of how many slices were detected.
 
 Best for: drum breaks, groove loops, vocal chops - anything you want to either play back intact in sync with the song, or shred into individual hits across the keyboard/piano roll.
+
+### Dr. Octo Rex (instrument)
+
+8 independent Dr. Rex loops in one device. Everything from Dr. Rex above works exactly the same, per loop - onset detection, ROOT/PITCH, FILT, and the ROOT-1 whole-loop SYNC trigger - the only thing this device adds is choosing *which loop* new triggers go to.
+
+- Eight numbered rows, one per loop: a **SEL** button (fills solid when that loop is active), **LOAD...**, its own **SENS** (recomputes that loop's slices, same recompile-on-drag behaviour as Dr. Rex), and a **LVL** trim
+- The waveform display and slice markers at the top always show whichever loop is currently **ACTIVE** - click a different row's SEL to switch what you're looking at and playing
+- **ROOT, PITCH, FILT, LOOP (LEN/SYNC), LEVEL** are global controls that apply to whichever loop is active, identical to Dr. Rex
+- **Switching ACTIVE never cuts anything off.** A slice or a SYNC'd whole-loop that's already sounding keeps playing/stretching to completion on its own loop, even after you switch to a different loop and start triggering that one. This is what makes it practical to leave one loop ringing (e.g. a stretched ambient bed) while you finger-drum slices from another
+
+Best for: song sections that each want their own loop (verse/chorus/breakdown) without swapping devices, or layering a sustained SYNC'd loop under slices played from a second loop.
 
 ### Plugin Host (VST3) (instrument)
 
@@ -209,33 +241,73 @@ Runs a third-party VST3 instrument as a rack device.
 
 Sine or saw at a set frequency and level. It's a signal tester: patch it through an effect chain to hear exactly what the chain does.
 
+- Rear panel has a **PITCH CV** input: cable a CV source (e.g. Pulsar's LFO output) into it to modulate frequency - the CV value shifts pitch by up to ±1 octave (2^cv, bipolar -1..1). Unpatched, it has no effect
+
 ### Digital Delay (effect)
 
 **TIME** 20-1000 ms (interpolated - gliding the knob bends pitch tape-style rather than clicking), **FEEDB** up to 0.9, **WET** dry/wet.
+
+- **SYNC** locks the delay time to the song tempo instead of the raw TIME knob (TIME just has no effect while SYNC is on, same as Dr. Rex's LEN when its own SYNC is off - it doesn't grey out) - pick a note division (1/4 down to 1/64T, same list as the piano roll's GRID) from the selector beside it
+- **PING-PONG** makes each repeat alternate left/right instead of each channel echoing independently - the first repeat sounds normal, the second bounces to the other side, and so on
+- **TONE** is a lowpass in the feedback path (not the dry/wet blend) - repeats get progressively darker as they decay, the way tape and analog delays naturally do. Fully open (16 kHz) reproduces the old behaviour exactly
 
 ### Reverb (effect)
 
 Freeverb-topology stereo reverb: **SIZE** (room→hall), **DAMP** (high-frequency absorption), **WET**. For send-style use, keep WET moderate; for washes, crank it.
 
-### 2-Band EQ (effect)
+- **PREDLY** (predelay, 0-100ms) gives the dry sound a moment of separation before the tail arrives - a small amount (10-30ms) often reads as "bigger room" more convincingly than just raising SIZE
+- **WIDTH** controls the tail's stereo spread: 1.0 is the original fixed behaviour (full spread), turning it down towards 0 collapses the tail to mono - useful when the reverb is fighting for space in a busy stereo mix
+- **HICUT** is a lowpass on the tail only (the dry signal is unaffected) - darkens a reverb that's reading too bright or sibilant, fully open (16 kHz) reproduces the old behaviour exactly
 
-Two peaking bands, each under its own **A**/**B** label chip with a groove divider between them: **FREQ A/GAIN A**, **FREQ B/GAIN B** (40 Hz-16 kHz, ±15 dB, musical Q). Cut mud around 200-400 Hz, add presence at 2-5 kHz.
+### 4-Band EQ (effect)
+
+Four identical peaking bands, each under its own **A**/**B**/**C**/**D** label chip with a groove divider between them: **FREQ/GAIN/Q** per band (40 Hz-16 kHz, ±15 dB, Q 0.1-10). Cut mud around 200-400 Hz, add presence at 2-5 kHz; a narrower Q makes a band more surgical, a wider one more broad-brush tonal shaping.
 
 ### Compressor (effect)
 
-**THRESH** (-40-0 dB), **RATIO** (1-10), **ATTACK** (1-100 ms), **RELEASE** (20-1000 ms), **MAKEUP** (0-24 dB). Stereo-linked peak detection. Slow attack + fast release = punch; fast attack = control.
+**THRESH** (-40-0 dB), **RATIO** (1-10), **KNEE** (0-24 dB, soft-knee width around threshold), **ATTACK** (1-100 ms), **RELEASE** (20-1000 ms), **MAKEUP** (0-24 dB), **MIX** (dry/wet, for parallel/"New York" compression). Stereo-linked peak detection. Slow attack + fast release = punch; fast attack = control.
+
+- **SC** toggle + rear **SC L/R** inputs: when on, gain reduction is triggered by whatever's cabled into SC instead of the compressor's own input signal - classic ducking (e.g. duck a bass under a kick drum's sidechain feed). Nothing patched into SC while SC is on means no compression happens at all, same as real outboard gear with an unpatched key input
 
 ### Line Mixer 6:2 (utility)
 
 Six stereo inputs → one stereo output, per channel LVL/PAN/MUTE + MASTER, a groove divider between each channel. MUTE lights up solid when engaged (not just a colour change) so it reads at a glance. Use it to submix several devices into one mixer channel (note: they'll share one export stem).
 
+### Line Mixer 12:2 (utility)
+
+Same idea as Line Mixer 6:2, twice the channels - twelve stereo inputs → one stereo output. LEVEL is a sliding fader here instead of a knob (drag vertically, double-click resets to unity), matching Reason's own mixer devices; PAN and MUTE work the same as the 6:2. Reach for this one when six channels isn't enough submixing headroom.
+
 ### Gain Tool (utility)
 
 One gain knob (0-2×). Gain staging and quick level rides inside chains.
 
+### Pulsar (utility)
+
+Dual LFO - two independent modulation sources, no audio in or out at all. Each LFO has: a wave-shape combo (**SINE**/**TRI**/**SQUARE**/**S&H** - S&H is sample-and-hold, a new random value each cycle, good for stepped/random modulation), **RATE** (0.02-20 Hz) or **SYNC** to lock it to the song tempo at a note division, and **DEPTH** (0-1, scales the output to -depth..depth). Each LFO has its own CV output jack on the rear panel.
+
+Cable an LFO output into any CV input elsewhere in the rack (currently: Tone Generator's PITCH CV) for tremolo-, vibrato- or filter-sweep-style modulation. CV outputs only connect to CV inputs - the rack won't let you drag one onto an audio jack.
+
+### Spider CV Merger & Splitter (utility)
+
+Pure CV routing - no controls, no processing, just wiring, exactly like the real hardware module. Rear panel only:
+
+- **MERGE A/B** - two independent sections, each summing 4 CV inputs into 1 output. Useful for combining several modulation sources onto one target.
+- **SPLIT A/B** - two independent sections, each duplicating 1 CV input across 4 outputs. Useful for sending one LFO or sequencer to several targets at once.
+
+### Matrix Pattern Sequencer (utility)
+
+A 16-step sequencer that outputs a CV curve and a gate - not notes (see *Current limitations* for why). Front panel is 16 vertical step bars in a row:
+
+- **Click or drag** a step's bar to set its value (0 at the bottom to 1 at the top) - this also turns the step on
+- **Right-click** a step to turn it off
+- An off step outputs silence (CV 0, gate 0) on both ports; an on step holds its value for the whole step (mapped to a bipolar -1..1 CV) and pulses its gate high for the first **GATE LEN** fraction of the step's duration
+- Fixed 1/16-note step rate, locked to the song tempo - it doesn't advance while the transport is stopped
+
+Cable **CV OUT** into a modulation target (e.g. Tone Generator's PITCH CV, for a stepped bassline-style pitch pattern) and/or **GATE OUT** into something that reacts to a rhythmic on/off pulse.
+
 ### Hardware Interface (fixed)
 
-Top of the rack. Front: a label. Rear: the 8 stereo input pairs that feed the Main Mixer. This is where every chain must terminate to be heard.
+Top of the rack. Front: a label and the Pengo logo, which glows orange once the rack has at least one device (off on an empty rack). Rear: the 8 stereo input pairs that feed the Main Mixer. This is where every chain must terminate to be heard.
 
 ---
 
@@ -244,6 +316,12 @@ Top of the rack. Front: a label. Rear: the 8 stereo input pairs that feed the Ma
 ### Tracks
 
 One per playable device, automatically. Click a track header to select that device for keyboard input (colour chip matches the device faceplate).
+
+Each track header has a **CV** toggle:
+
+- **Off** (default) - notes reach the instrument directly. Fully polyphonic, exactly how it's always worked.
+- **On** - notes are delivered as a single CV (pitch) + Gate (on/off) signal into the instrument's rear SEQ CV/GATE input instead - velocity doubles as the gate's level. This is **monophonic**: a single CV/Gate pair can only hold one note at a time (last note wins if you overlap two), same as real analog CV/Gate hardware - that's why RPG-8 in real Reason is described as producing "CV/gate output," singular. Turn this on to route a track through a Player once one exists: point the track at the Player's device instead of the instrument's, then cable the Player's output to the instrument's SEQ CV/GATE input - the track's notes flow in at the Player's end.
+- If the target instrument's SEQ CV/GATE input already has something cabled into it (Matrix, Pulsar, eventually a Player), that cable wins outright and this track's notes simply aren't delivered to it - matching real hardware, where patching something into an input jack stops whatever implicitly drove it before.
 
 ### Clips (the arrange area)
 
@@ -264,7 +342,9 @@ Shrinking a clip hides (not destroys) notes past the new end - re-grow it and th
 ### The piano roll
 
 - **Left edge: playable keyboard.** Click a key to hear it on this clip's device; drag for glissando. This is how you find what's mapped where
-- **Draw**: click = one grid cell; click-drag = longer. **Erase**: right-click (or plain click on a note)
+- **Draw**: click = one grid cell; click-drag = longer, on empty space. **Erase**: right-click a note, or select it and press Delete/Backspace
+- **Move**: click-drag a note's body (cursor shows an open hand, a closed hand while dragging) to change its start time and/or pitch together. A plain click with no drag just selects the note - it's no longer deleted by clicking. Dragging a note that's part of a multi-note selection moves the whole group together
+- **Resize**: hover a note's left or right edge - the cursor turns into a resize arrow - and drag. The **right edge** moves the note's end (start stays put); the **left edge** moves the note's start (end stays put). Dragging the edge of a note that's part of a multi-note selection resizes the whole group together by the same amount, so you can trim a chord's release or push a phrase's attack without redoing each note. Resizing snaps to GRID and can never shrink a note past one grid cell
 - **GRID**: 1/4 → 1/64, each with a triplet (T) variant. Strong lines always mark true beats/bars, even on triplet grids. Changing grid never moves existing notes. It's a per-track setting (saved with the project) and mirrors the transport's **SNAP** for the same track - change either, both update
 - **Zoom**: Ctrl+scroll (horizontal), Ctrl+Shift+scroll (vertical), or the ZOOM H/V fields
 - **Velocity lane** (bottom, scroll-synced): bars show each note's velocity; click/drag to shape. Notes brighten with velocity
@@ -273,7 +353,7 @@ Shrinking a clip hides (not destroys) notes past the new end - re-grow it and th
 
 - **Shift+drag** a rubber band - notes it touches are selected (white outlines)
 - **Shift+click** toggles individual notes
-- **Ctrl+C / Ctrl+V** - copy the selection; paste into the open clip at the grid-snapped playhead (pitch preserved). Pasted notes arrive selected. This is how you build reusable chords and melodic fragments
+- **Ctrl+C / Ctrl+V** - copy the selection; paste into the *currently open* clip at the grid-snapped playhead (pitch preserved). Pasted notes arrive selected. To paste into a different part of the song, open that part first (double-click its clip) - the clipboard survives switching which clip is open, so copy in one part and paste in another the same way Reason's piano roll works. If the playhead is past the open clip's current end, the clip grows to fit the pasted phrase instead of rejecting the paste. This is how you build reusable chords and melodic fragments
 - **Delete/Backspace** - remove the selection
 
 ### Recording a performance
@@ -324,6 +404,31 @@ Both are also on the Rack's **FILE** menu as Export Mix.../Export Stems....
 Stem convention: **post-fader, post-pan, mute respected, pre-master**. Summing all stems at unity in another DAW reconstructs your mix exactly (the master fader is the only thing not baked in). Each stem includes its channel's full effect chain.
 
 Want more separation? Give each instrument its own mixer channel (things submixed through a Line Mixer arrive as one stem).
+
+### MIDI - Ctrl+M (song) / Ctrl+Shift+M (selected track)
+
+Exports the piano-roll *note data*, not audio - useful for reusing a part in another DAW or sampler, or archiving a MIDI reference of what you played.
+
+- **Ctrl+M** writes every track that has at least one note as a multi-track Standard MIDI File (`.mid`), one MIDI track per Pengo track, each named after its device
+- **Ctrl+Shift+M** exports just the track holding **Master Keyboard Input** (click a device's faceplate to select it) as a 2-track file (tempo + notes)
+- Both are also on the Rack's **FILE** menu as Export MIDI - Song.../Export MIDI - Selected Track...
+- Note keys export as plain MIDI note numbers exactly as the piano roll shows them - including for slice-selector devices (Dr. Rex, Dr. Octo Rex, Drum Sampler, Drum Machine), where "key" means slice/channel rather than pitch. That's the most faithful translation available, but remember it won't sound like slices/drum hits if you play the file back on a different instrument elsewhere
+- Tempo and time signature are written once at the start of the file (a snapshot at export time) - Pengo doesn't have tempo/time-signature automation, so this always matches what you heard
+
+### Importing MIDI - Ctrl+I
+
+Brings a `.mid` file's note data into the project - reuse a part you wrote elsewhere, or bring in a General MIDI file and re-voice it with Pengo's own instruments.
+
+1. **Ctrl+I** (or FILE → Import MIDI...) and pick a `.mid`/`.midi` file
+2. A dialog lists every track the file actually has notes in (name + note count). For each one:
+   - **Skip** it if you don't want it imported
+   - Pick a **device kind** from the dropdown (Poly Synth, Sampler, Multi Sampler, Drum Sampler, Dr. Rex/Octo Rex, Plugin Host, Drum Machine - any instrument) - defaults to Poly Synth
+   - Optionally **Load Patch...** an `.orpt` for that device (kind-locked, same rule as loading a patch anywhere else - it's rejected if it doesn't match the device kind you picked)
+3. If the file has a tempo and/or time signature, checkboxes let you apply them to the project too (checked by default when present)
+4. **Import** creates one new device + track per non-skipped row, each with a single clip (snapped to whole bars) holding that track's notes - nothing is created until you click this
+5. Note keys import exactly as written in the file - for slice-selector devices (Dr. Rex/Octo Rex, Drum Sampler, Drum Machine) that means "key" lands on whatever slice/channel that key number happens to trigger, same as manually drawing those notes in the piano roll yourself
+
+Files with SMPTE timecode instead of a musical tempo grid aren't supported (there's no beat grid to import against); a multi-tempo file imports at its first tempo only, matching Pengo's own lack of tempo automation.
 
 ---
 
@@ -376,6 +481,9 @@ Drum devices are step-based, so match the **STEPS** length to your bar:
 | Ctrl+Shift+S | Save as |
 | Ctrl+E | Export mix WAV |
 | Ctrl+Shift+E | Export mix + stems |
+| Ctrl+M | Export MIDI - whole song |
+| Ctrl+Shift+M | Export MIDI - selected track |
+| Ctrl+I | Import MIDI... |
 
 All of the above are also on the Rack's **FILE** menu.
 
@@ -401,7 +509,7 @@ white:  Z X C V B N M   Q W E R T Y U I
 
 Drum Sampler channels: **C2-G2** (Z-row an octave down isn't mapped - use the piano roll's clickable keyboard for those, or notes in clips).
 
-Dr. Rex is the one instrument where these keys don't mean pitch: they select slices from ROOT upward, and ROOT-1 replays the whole loop.
+Dr. Rex and Dr. Octo Rex are the instruments where these keys don't mean pitch: they select slices from ROOT upward, and ROOT-1 replays the whole loop (Dr. Octo Rex: of whichever loop is currently ACTIVE).
 
 ---
 
@@ -436,11 +544,11 @@ Dr. Rex is the one instrument where these keys don't mean pitch: they select sli
 
 **Dr. Rex's SYNC'd loop sounds warbly or grainy** - WSOLA time-stretching works best on rhythmic/percussive material at moderate stretch ratios; very tonal or sustained loops, or extreme LEN settings far from the loop's natural length, can show audible artifacts. Try SYNC off (natural length) or a LEN closer to the loop's real duration.
 
-**Dr. Rex found the wrong number of slices** - drag SENS; the waveform's orange markers update live so you can see the effect before committing.
+**Dr. Rex found the wrong number of slices** - drag SENS; the waveform's orange markers update live so you can see the effect before committing (or switch to MANUAL and place them yourself).
 
 ### Current limitations (honest list)
 
-No undo · no MIDI hardware input yet · no audio recording (instruments only) · VST3 GUIs not embedded (generic knobs) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · plugin briefly reloads on cable edits · Dr. Rex has no manual slice editing (add/delete/move markers) yet, only sensitivity-driven auto-detection.
+No undo · no MIDI hardware input yet · no audio recording (instruments only) · VST3 GUIs not embedded (generic knobs) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · plugin briefly reloads on cable edits · Dr. Octo Rex has no manual slice editing yet (Dr. Rex does) · no Players yet (arpeggiators, chord/scale tools) - the full CV/Gate delivery path exists now (every instrument's SEQ CV/GATE input, plus each track's **CV** toggle to route its own notes through it, monophonically), but no actual Player device is built to sit in that cable yet; live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · no gain-reduction meter on the Compressor.
 
 ---
 

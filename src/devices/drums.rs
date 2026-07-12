@@ -1,4 +1,4 @@
-use super::{Noise, Smoothed};
+use super::{Noise, PortKind, PortSpec, Smoothed, cv_to_note};
 use crate::graph::{DeviceDsp, ProcessCtx};
 use crate::widgets;
 use egui::{RichText, Ui};
@@ -10,11 +10,20 @@ use egui::{RichText, Ui};
 // Params:
 //   0..63   steps, ch*16+step (0 off / 1 on)
 //   64..67  channel levels 0..1
+//
+// Rear panel: SEQ CV + SEQ GATE (see synth.rs's header comment) - a
+// rising edge maps cv_to_note's output against CHANNEL_NOTES exactly like
+// a keyboard hit would.
 
 pub const CHANNELS: usize = 4;
 pub const STEPS: usize = 16;
 const CHANNEL_NAMES: [&str; CHANNELS] = ["KICK", "SNARE", "HAT", "CLAP"];
 const CHANNEL_NOTES: [u8; CHANNELS] = [36, 38, 42, 39];
+
+pub const INPUTS: [PortSpec; 2] = [
+    PortSpec { name: "SEQ CV", kind: PortKind::Cv },
+    PortSpec { name: "SEQ GATE", kind: PortKind::Cv },
+];
 
 pub fn default_params() -> Vec<f32> {
     let mut p = vec![0.0; CHANNELS * STEPS];
@@ -145,6 +154,8 @@ pub struct Dsp {
     voices: [DrumVoice; CHANNELS],
     noise: Noise,
     last_step: i64,
+    seq_gate_on: bool,
+    seq_gate_note: u8,
 }
 
 impl Dsp {
@@ -157,6 +168,8 @@ impl Dsp {
             voices: [DrumVoice::new(); CHANNELS],
             noise: Noise::new(),
             last_step: -1,
+            seq_gate_on: false,
+            seq_gate_note: 0,
         }
     }
 }
@@ -178,7 +191,7 @@ impl DeviceDsp for Dsp {
 
     fn process(
         &mut self,
-        _inputs: &[Vec<f32>],
+        inputs: &[Vec<f32>],
         outputs: &mut [Vec<f32>],
         frames: usize,
         ctx: &ProcessCtx,
@@ -186,8 +199,22 @@ impl DeviceDsp for Dsp {
         let sr = ctx.sample_rate;
         let beats_per_sample = ctx.tempo_bpm / 60.0 / sr;
         let (left, right) = outputs.split_at_mut(1);
+        let has_seq_input = inputs.len() >= 2;
 
         for (i, out) in left[0][..frames].iter_mut().enumerate() {
+            if has_seq_input {
+                let gate = inputs[1][i];
+                let gate_on = gate >= 0.5;
+                if gate_on && !self.seq_gate_on {
+                    let note = cv_to_note(inputs[0][i]);
+                    self.seq_gate_note = note;
+                    self.note_on(note, gate.clamp(0.0, 1.0));
+                } else if !gate_on && self.seq_gate_on {
+                    self.note_off(self.seq_gate_note);
+                }
+                self.seq_gate_on = gate_on;
+            }
+
             // Pattern clock: trigger channels on 16th-note boundaries.
             if ctx.playing {
                 let beat = ctx.start_beats + i as f64 * beats_per_sample;
@@ -211,5 +238,28 @@ impl DeviceDsp for Dsp {
             *out = sum * 0.8;
         }
         right[0][..frames].copy_from_slice(&left[0][..frames]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> ProcessCtx {
+        ProcessCtx { sample_rate: 44100.0, tempo_bpm: 120.0, playing: false, start_beats: 0.0 }
+    }
+
+    #[test]
+    fn a_seq_gate_rising_edge_triggers_the_kick_at_note_36() {
+        let mut dsp = Dsp::new(&default_params());
+        let frames = 64;
+        // cv_to_note(-0.4) == 36 == CHANNEL_NOTES[0] (kick).
+        let mut inputs = vec![vec![-0.4f32; frames], vec![0.0f32; frames]];
+        inputs[1][32] = 1.0;
+        let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        // Transport stopped, so only the SEQ GATE path can trigger anything.
+        dsp.process(&inputs, &mut outputs, frames, &ctx());
+        assert_eq!(cv_to_note(-0.4), 36);
+        assert!(dsp.voices[0].active, "SEQ GATE rising edge should have triggered the kick");
     }
 }

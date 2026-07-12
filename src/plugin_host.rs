@@ -78,50 +78,6 @@ pub fn param_info(path: &Path) -> Option<Arc<Vec<ParamInfo>>> {
     state().lock().unwrap().params.get(path).cloned()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// End-to-end host verification: discovers installed plugins, loads the
-    /// first instrument, plays a note and checks that audio comes out.
-    /// Skips (passing) when no .vst3 is installed on the machine.
-    #[test]
-    fn load_and_render_first_instrument() {
-        let plugins = discovered();
-        let Some(choice) = plugins.iter().find(|p| p.is_instrument).or(plugins.first())
-        else {
-            eprintln!("SKIP: no VST3 plugins installed in scan paths");
-            return;
-        };
-        eprintln!("testing against: {} ({})", choice.name, choice.path.display());
-
-        let mut plugin = load(&choice.path, 48000.0, &[]).expect("plugin loads");
-        let info = param_info(&choice.path).expect("param info cached");
-        eprintln!("parameters: {}", info.len());
-
-        plugin
-            .send_midi_note(60, 100, vst3_host::MidiChannel::Ch1)
-            .expect("note on");
-
-        let mut buffers = vst3_host::AudioBuffers::new(2, 2, 512, 48000.0);
-        let mut peak = 0.0f32;
-        // A second of audio: plenty for any attack envelope.
-        for _ in 0..94 {
-            plugin.process_audio(&mut buffers).expect("process");
-            for ch in &buffers.outputs {
-                for s in ch {
-                    peak = peak.max(s.abs());
-                }
-            }
-        }
-        eprintln!("peak output over 1s: {peak}");
-        assert!(
-            peak > 1e-4,
-            "instrument produced silence for a held note (peak {peak})"
-        );
-    }
-}
-
 /// Load and fully prepare an instance: reconfigure to our sample rate,
 /// apply saved normalized params (by panel order), start processing.
 /// Caches parameter metadata for the generic panel as a side effect.
@@ -166,4 +122,48 @@ pub fn load(path: &Path, sample_rate: f64, saved_params: &[f32]) -> Option<Plugi
         return None;
     }
     Some(plugin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// End-to-end host verification: discovers installed plugins, loads the
+    /// first instrument, plays a note and checks that audio comes out.
+    /// Skips (passing) when no .vst3 is installed on the machine.
+    #[test]
+    fn load_and_render_first_instrument() {
+        let plugins = discovered();
+        let Some(choice) = plugins.iter().find(|p| p.is_instrument).or(plugins.first())
+        else {
+            eprintln!("SKIP: no VST3 plugins installed in scan paths");
+            return;
+        };
+        eprintln!("testing against: {} ({})", choice.name, choice.path.display());
+
+        let mut plugin = load(&choice.path, 48000.0, &[]).expect("plugin loads");
+        let info = param_info(&choice.path).expect("param info cached");
+        eprintln!("parameters: {}", info.len());
+
+        plugin
+            .send_midi_note(60, 100, vst3_host::MidiChannel::Ch1)
+            .expect("note on");
+
+        let mut buffers = vst3_host::AudioBuffers::new(2, 2, 512, 48000.0);
+        let mut peak = 0.0f32;
+        // A second of audio: plenty for any attack envelope.
+        for _ in 0..94 {
+            plugin.process_audio(&mut buffers).expect("process");
+            for ch in &buffers.outputs {
+                for s in ch {
+                    peak = peak.max(s.abs());
+                }
+            }
+        }
+        eprintln!("peak output over 1s: {peak}");
+        assert!(
+            peak > 1e-4,
+            "instrument produced silence for a held note (peak {peak})"
+        );
+    }
 }

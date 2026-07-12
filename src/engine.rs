@@ -324,6 +324,7 @@ impl AudioState {
                         for node in graph.nodes.iter_mut() {
                             node.dsp.all_notes_off();
                         }
+                        graph.clear_seq_notes();
                     }
                 }
                 Command::SetPosition(beats) => {
@@ -427,7 +428,17 @@ impl AudioState {
             if event.beat >= until {
                 break;
             }
-            if let Some(node) = graph.nodes.iter_mut().find(|n| n.id == event.device) {
+            if event.via_cv {
+                // Track::via_cv: deliver as a SEQ CV/GATE injection instead
+                // of calling note_on/note_off directly - monophonic (one
+                // held note per device), see graph::CompiledGraph's
+                // seq_note_on/seq_note_off.
+                if event.on {
+                    graph.seq_note_on(event.device, event.key, event.velocity);
+                } else {
+                    graph.seq_note_off(event.device, event.key);
+                }
+            } else if let Some(node) = graph.nodes.iter_mut().find(|n| n.id == event.device) {
                 if event.on {
                     node.dsp.note_on(event.key, event.velocity);
                 } else {

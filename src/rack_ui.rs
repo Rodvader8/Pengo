@@ -49,18 +49,21 @@ impl RackUi {
         let mut out = RackOutput::default();
 
         // -- Toolbar --
+        // The logo itself now lives on the Hardware Interface panel below
+        // (bigger, with an orange glow once the rack isn't empty) rather
+        // than here - lazy-load it here regardless, since this runs before
+        // that panel every frame and the texture only needs uploading once.
+        self.logo.get_or_insert_with(|| {
+            let img = crate::load_logo();
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                [img.width() as usize, img.height() as usize],
+                img.as_raw(),
+            );
+            ui.ctx()
+                .load_texture("pengo-logo", color_image, egui::TextureOptions::LINEAR)
+        });
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            let logo = self.logo.get_or_insert_with(|| {
-                let img = crate::load_logo();
-                let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                    [img.width() as usize, img.height() as usize],
-                    img.as_raw(),
-                );
-                ui.ctx()
-                    .load_texture("pengo-logo", color_image, egui::TextureOptions::LINEAR)
-            });
-            ui.image((logo.id(), vec2(20.0, 20.0)));
             ui.label(RichText::new("PENGO").size(13.0).strong().color(theme::TEXT));
             ui.add_space(10.0);
             ui.menu_button(RichText::new("FILE").color(theme::ACCENT), |ui| {
@@ -72,6 +75,9 @@ impl RackUi {
                     ("Save As... (Ctrl+Shift+S)", FileAction::SaveAs),
                     ("Export Mix... (Ctrl+E)", FileAction::Export),
                     ("Export Stems... (Ctrl+Shift+E)", FileAction::ExportStems),
+                    ("Export MIDI - Song... (Ctrl+M)", FileAction::ExportMidiSong),
+                    ("Export MIDI - Selected Track... (Ctrl+Shift+M)", FileAction::ExportMidiTrack),
+                    ("Import MIDI... (Ctrl+I)", FileAction::ImportMidi),
                 ] {
                     if ui.button(label).clicked() {
                         out.file_action = Some(action);
@@ -172,15 +178,12 @@ impl RackUi {
         full_width: f32,
         out: &mut RackOutput,
     ) -> Option<DeviceId> {
-        let (kind, name, units) = match id {
-            None => (None, "HARDWARE INTERFACE", 1),
+        let (kind, name, collapsed, units) = match id {
+            None => (None, "HARDWARE INTERFACE", false, 1),
             Some(id) => {
                 let device = rack.device(id).expect("device exists");
-                (
-                    Some(device.kind),
-                    devices::name(device.kind),
-                    devices::height_units(device.kind),
-                )
+                let units = if device.collapsed { 1 } else { devices::height_units(device.kind) };
+                (Some(device.kind), devices::name(device.kind), device.collapsed, units)
             }
         };
         let height = units as f32 * RACK_UNIT;
@@ -200,7 +203,13 @@ impl RackUi {
                 egui::Id::new(("device_bg", id)),
                 Sense::click(),
             );
-            if response.clicked() {
+            // Exclude the fold arrow's rect: it registers its own
+            // Sense::click() inside faceplate() below, and two overlapping
+            // raw interacts can both report clicked() for the same press -
+            // without this, folding a device would also grab Master
+            // Keyboard Input as a side effect.
+            let click_pos = ui.input(|i| i.pointer.interact_pos());
+            if response.clicked() && !click_pos.is_some_and(|p| widgets::fold_rect(device_rect).contains(p)) {
                 self.selected = Some(id);
             }
             response.context_menu(|ui| {
@@ -323,14 +332,21 @@ impl RackUi {
             .and_then(|id| rack.device(id))
             .map(|d| (d.patch_name.clone(), d.patch_dirty))
             .unwrap_or((None, false));
-        let content = widgets::faceplate(
+        let (content, fold_clicked) = widgets::faceplate(
             ui,
             device_rect,
             base,
             name,
             patch_name.as_deref(),
             patch_dirty,
+            id.map(|_| collapsed),
         );
+        if fold_clicked
+            && let Some(id) = id
+            && let Some(device) = rack.devices.iter_mut().find(|d| d.id == id)
+        {
+            device.collapsed = !device.collapsed;
+        }
 
         // Master Keyboard Input indicator.
         if id.is_some() && id == self.selected {
@@ -343,10 +359,26 @@ impl RackUi {
         }
 
         let mut child = ui.new_child(UiBuilder::new().max_rect(content));
+        // Hard guarantee against a device's content spilling past its own
+        // faceplate into whatever's below it (happened with Dr. Octo Rex:
+        // `height_units` under-estimated the 8-row list's real height, and
+        // plain (non-scrolling) egui layout doesn't clip - it just keeps
+        // painting past `max_rect`). This clips painting to the exact
+        // content rect regardless of how a device's `front_ui`/`rear`
+        // content is laid out, current or future.
+        child.shrink_clip_rect(content);
+        // Folding hides the front control panel only, not the rear jacks -
+        // `draw_cables` positions cables from jacks painted THIS frame
+        // (`self.jacks`, rebuilt in `rear_content`), so skipping rear
+        // content for a folded device would make any cable to/from it
+        // vanish from the rear view even though the connection (and audio)
+        // is untouched. Every device's rear panel is a handful of jacks in
+        // one row anyway, so it fits a folded 1U strip fine.
         if self.rear {
             self.rear_content(&mut child, rack, id, out);
-        } else {
-            front_content(&mut child, rack, id, cache, out);
+        } else if !collapsed {
+            let logo = self.logo.as_ref().map(|t| t.id());
+            front_content(&mut child, rack, id, cache, logo, out);
         }
         deleted
     }
@@ -518,6 +550,7 @@ fn front_content(
     rack: &mut Rack,
     id: Option<DeviceId>,
     cache: &mut SampleCache,
+    logo: Option<egui::TextureId>,
     out: &mut RackOutput,
 ) {
     match id {
@@ -528,6 +561,31 @@ fn front_content(
                         .size(10.0)
                         .color(theme::TEXT_DIM),
                 );
+                // Logo lives here rather than the toolbar (moved 2026-07-12) -
+                // bigger, and it glows orange once the rack isn't empty, a
+                // literal "the interface is powered up" cue.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(12.0);
+                    if let Some(logo) = logo {
+                        let size = 36.0;
+                        let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+                        if !rack.devices.is_empty() {
+                            // Smaller base radius than the image itself -
+                            // glow()'s outer ring is 2.2x this, and the 1U
+                            // Hardware Interface row only has ~58px of
+                            // content height to fit it in without the
+                            // faceplate's clip-rect guard (see item 36)
+                            // cropping it.
+                            widgets::glow(ui.painter(), rect.center(), size * 0.3, theme::ACCENT);
+                        }
+                        ui.painter().image(
+                            logo,
+                            rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                });
             });
         }
         Some(id) => {

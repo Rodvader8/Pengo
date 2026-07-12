@@ -30,6 +30,22 @@ pub struct Track {
     /// (0.25 = 1/16). UI-only; doesn't affect playback.
     #[serde(default = "default_snap")]
     pub snap: f64,
+    /// Deliver this track's notes as a SEQ CV/GATE injection into the
+    /// target device's rear input (see devices::cv_to_note) instead of
+    /// calling note_on/note_off on it directly. Off by default - direct
+    /// dispatch is fully polyphonic; CV/Gate is a single pitch+gate pair
+    /// and therefore monophonic (last note wins), same as real analog
+    /// CV/Gate patching. Turn this on to test/use a Player (once one
+    /// exists): re-point this track to the Player's device id instead of
+    /// the instrument's, cable the Player's output to the instrument's SEQ
+    /// CV/GATE input, and this track's notes flow in at the Player's own
+    /// input. If the target device's SEQ CV/GATE input is already cabled
+    /// to something (e.g. Matrix, for testing), that cable wins and this
+    /// track's notes are simply not delivered to it - matching real
+    /// hardware, where patching something into an input jack stops
+    /// whatever implicitly drove it before.
+    #[serde(default)]
+    pub via_cv: bool,
 }
 
 pub fn default_snap() -> f64 {
@@ -61,6 +77,7 @@ impl Song {
                     device: id,
                     clips: Vec::new(),
                     snap: default_snap(),
+                    via_cv: false,
                 });
                 changed = true;
             }
@@ -92,6 +109,7 @@ impl Song {
                         key: note.key,
                         velocity: note.velocity,
                         on: true,
+                        via_cv: track.via_cv,
                     });
                     events.push(NoteEvent {
                         beat: off_beat,
@@ -99,6 +117,7 @@ impl Song {
                         key: note.key,
                         velocity: 0.0,
                         on: false,
+                        via_cv: track.via_cv,
                     });
                 }
             }
@@ -114,6 +133,8 @@ pub struct NoteEvent {
     pub key: u8,
     pub velocity: f32,
     pub on: bool,
+    /// See `Track::via_cv`.
+    pub via_cv: bool,
 }
 
 pub struct CompiledSong {

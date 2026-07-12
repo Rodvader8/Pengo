@@ -53,6 +53,12 @@ pub struct RackDevice {
     /// sample edit). Shown as an asterisk on the patch display.
     #[serde(default)]
     pub patch_dirty: bool,
+    /// Folded to a 1U strip (name + patch display only, front and rear) via
+    /// the faceplate's fold arrow - lets a large panel (Multi Sampler, Dr.
+    /// Octo Rex, Plugin Host, ...) get out of the way without deleting it.
+    /// Persists in projects; old files default to false (fully expanded).
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
@@ -133,6 +139,7 @@ impl Rack {
             revision: 0,
             patch_name: None,
             patch_dirty: false,
+            collapsed: false,
         });
 
         // Auto-route to the first completely free mixer channel pair.
@@ -311,6 +318,7 @@ impl Rack {
                 in_scratch: vec![vec![0.0; MAX_BLOCK]; in_specs.len()],
                 out_scratch: vec![vec![0.0; MAX_BLOCK]; out_specs.len()],
                 out_arena,
+                seq_override: None,
             });
         }
 
@@ -373,6 +381,14 @@ pub struct CompiledNode {
     in_scratch: Vec<Vec<f32>>,
     out_scratch: Vec<Vec<f32>>,
     out_arena: Vec<usize>,
+    /// A note currently held via `Track::via_cv` delivery (note, velocity),
+    /// or `None` if no such note is held. Injected into this node's own
+    /// SEQ CV/GATE input (ports 0/1) each block by `CompiledGraph::process`,
+    /// but only when nothing is actually cabled into those ports; a real
+    /// cable always wins, same as patching something into a hardware input
+    /// jack. Set via `CompiledGraph::seq_note_on`/`seq_note_off`, never
+    /// touched directly.
+    seq_override: Option<(u8, f32)>,
 }
 
 pub struct CompiledGraph {
@@ -404,6 +420,19 @@ impl CompiledGraph {
                     None => node.in_scratch[port][..frames].fill(0.0),
                 }
             }
+            // `Track::via_cv` delivery: inject a held note as SEQ CV/GATE
+            // (ports 0/1), but only if nothing is really cabled into them -
+            // an actual cable (e.g. a Player, once one exists, or Matrix
+            // for testing) always wins over this injection.
+            if node.in_arena.len() >= 2 && node.in_arena[0].is_none() && node.in_arena[1].is_none()
+            {
+                let (cv, gate) = match node.seq_override {
+                    Some((note, velocity)) => (devices::note_to_cv(note), velocity),
+                    None => (0.0, 0.0),
+                };
+                node.in_scratch[0][..frames].fill(cv);
+                node.in_scratch[1][..frames].fill(gate);
+            }
             node.dsp
                 .process(&node.in_scratch, &mut node.out_scratch, frames, ctx);
             for (port, idx) in node.out_arena.iter().enumerate() {
@@ -412,9 +441,149 @@ impl CompiledGraph {
         }
     }
 
+    /// Holds this device's SEQ CV/GATE input at `note`'s pitch via
+    /// `Track::via_cv` delivery (see `process`) - velocity doubles as the
+    /// gate's level, same convention every SEQ CV/GATE-reading device
+    /// already uses. A single (cv, gate) pair is inherently monophonic:
+    /// a newer note simply replaces whatever was held (last-note
+    /// priority), same as real analog CV/Gate hardware.
+    pub fn seq_note_on(&mut self, device: DeviceId, note: u8, velocity: f32) {
+        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == device) {
+            node.seq_override = Some((note, velocity.clamp(0.0, 1.0)));
+        }
+    }
+
+    /// Releases this device's SEQ CV/GATE input - but only if `note` is the
+    /// one currently held. If a newer, still-overlapping note has since
+    /// taken over (see `seq_note_on`), a stale release for the note it
+    /// superseded is correctly a no-op rather than wrongly killing the
+    /// newer one.
+    pub fn seq_note_off(&mut self, device: DeviceId, note: u8) {
+        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == device)
+            && node.seq_override.is_some_and(|(held, _)| held == note)
+        {
+            node.seq_override = None;
+        }
+    }
+
+    /// Releases every device's `via_cv`-held note - the SEQ CV/GATE
+    /// equivalent of calling `all_notes_off` on every node, since that
+    /// trait method doesn't touch `seq_override` (separate state).
+    pub fn clear_seq_notes(&mut self) {
+        for node in &mut self.nodes {
+            node.seq_override = None;
+        }
+    }
+
     /// Hardware input port buffer after `process` (None = unpatched).
     /// Ports pair up as mixer channels: port = channel*2 + side.
     pub fn master(&self, port: usize) -> Option<&[f32]> {
         self.master[port].map(|idx| self.arena[idx].as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample::SampleCache;
+
+    fn ctx() -> ProcessCtx {
+        ProcessCtx { sample_rate: 44100.0, tempo_bpm: 120.0, playing: true, start_beats: 0.0 }
+    }
+
+    fn synth_graph() -> (CompiledGraph, DeviceId) {
+        let mut rack = Rack::new();
+        let synth = rack.add_device(DeviceKind::Synth);
+        let mut cache = SampleCache::default();
+        let graph = rack.compile(44100.0, &mut cache);
+        (*graph, synth)
+    }
+
+    fn any_nonzero(buf: &[f32]) -> bool {
+        buf.iter().any(|&s| s.abs() > 1e-6)
+    }
+
+    fn peak(buf: &[f32]) -> f32 {
+        buf.iter().fold(0.0f32, |m, &s| m.max(s.abs()))
+    }
+
+    fn render(graph: &mut CompiledGraph, frames: usize) -> bool {
+        graph.process(frames, &ctx());
+        let node = graph.nodes.iter().find(|n| n.kind == DeviceKind::Synth).unwrap();
+        any_nonzero(&node.out_scratch[0][..frames])
+    }
+
+    fn render_peak(graph: &mut CompiledGraph, frames: usize) -> f32 {
+        graph.process(frames, &ctx());
+        let node = graph.nodes.iter().find(|n| n.kind == DeviceKind::Synth).unwrap();
+        peak(&node.out_scratch[0][..frames])
+    }
+
+    #[test]
+    fn seq_note_on_produces_audio_with_nothing_cabled_into_seq_input() {
+        let (mut graph, synth) = synth_graph();
+        graph.seq_note_on(synth, 60, 1.0);
+        assert!(render(&mut graph, 512), "an injected SEQ CV/GATE note should produce audio");
+    }
+
+    #[test]
+    fn seq_note_off_silences_the_held_note() {
+        let (mut graph, synth) = synth_graph();
+        graph.seq_note_on(synth, 60, 1.0);
+        for _ in 0..10 {
+            render(&mut graph, 512); // let the attack settle to sustain
+        }
+        let held_peak = render_peak(&mut graph, 512);
+        graph.seq_note_off(synth, 60);
+        // Many blocks (~5s) so the release envelope's exponential decay is
+        // unambiguously past its old sustain level, not just "started".
+        let mut released_peak = held_peak;
+        for _ in 0..430 {
+            released_peak = render_peak(&mut graph, 512);
+        }
+        assert!(
+            released_peak < held_peak * 0.01,
+            "releasing the held note should decay it well below its sustain level: held={held_peak}, released={released_peak}"
+        );
+    }
+
+    #[test]
+    fn a_stale_note_off_does_not_kill_a_newer_overlapping_note() {
+        let (mut graph, synth) = synth_graph();
+        graph.seq_note_on(synth, 60, 1.0); // first note
+        graph.seq_note_on(synth, 64, 1.0); // second note takes over (monophonic)
+        graph.seq_note_off(synth, 60); // stale release for the first note
+        assert!(render(&mut graph, 512), "the second note must still be held after a stale release of the first");
+    }
+
+    #[test]
+    fn a_real_cable_on_seq_cv_wins_over_the_injection() {
+        let mut rack = Rack::new();
+        let synth = rack.add_device(DeviceKind::Synth);
+        let pulsar = rack.add_device(DeviceKind::Pulsar);
+        // Pulsar's LFO1 CV output -> Synth's SEQ CV input.
+        assert!(rack.connect(OutPort { device: pulsar, port: 0 }, InPort { device: synth, port: 0 }));
+        let mut cache = SampleCache::default();
+        let mut graph = rack.compile(44100.0, &mut cache);
+
+        graph.seq_note_on(synth, 90, 1.0); // cv 0.5 if injected - Pulsar's sine starts near 0.0
+        graph.process(4, &ctx());
+        let node = graph.nodes.iter().find(|n| n.id == synth).unwrap();
+        assert!(
+            (node.in_scratch[0][0] - 0.5).abs() > 0.1,
+            "a real cable into SEQ CV must win over the injected note, got {}",
+            node.in_scratch[0][0]
+        );
+    }
+
+    #[test]
+    fn clear_seq_notes_releases_every_held_note() {
+        let (mut graph, synth) = synth_graph();
+        graph.seq_note_on(synth, 60, 1.0);
+        graph.clear_seq_notes();
+        for _ in 0..20 {
+            graph.process(512, &ctx());
+        }
+        assert!(!render(&mut graph, 512), "clear_seq_notes should release everything");
     }
 }

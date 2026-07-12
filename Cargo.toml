@@ -9,6 +9,7 @@ eframe = "0.35.0"
 egui = "0.35.0"
 hound = "3.5.1"
 image = { version = "0.25", default-features = false, features = ["webp"] }
+midly = { version = "0.5.3", default-features = false, features = ["std"] }
 rfd = "0.17.2"
 rtrb = "0.3.4"
 serde = { version = "1.0.228", features = ["derive"] }

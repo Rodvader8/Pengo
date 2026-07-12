@@ -12,12 +12,17 @@ mod drum_sampler;
 mod drums;
 mod eq;
 mod gain;
+mod matrix;
+mod mixer12;
 mod mixer6;
 mod multi_sampler;
+mod octo_rex;
 mod plugin;
+mod pulsar;
 mod reverb;
 mod rex;
 mod sampler;
+mod spider_cv;
 mod synth;
 mod tone;
 
@@ -28,6 +33,7 @@ pub enum DeviceKind {
     MultiSampler,
     DrumSampler,
     Rex,
+    OctoRex,
     PluginHost,
     DrumMachine,
     ToneGen,
@@ -36,7 +42,11 @@ pub enum DeviceKind {
     Eq2,
     Compressor,
     LineMixer,
+    LineMixer12,
     GainTool,
+    Pulsar,
+    SpiderCv,
+    Matrix,
 }
 
 /// Order shown in the CREATE palette.
@@ -46,6 +56,7 @@ pub const ALL_KINDS: &[DeviceKind] = &[
     DeviceKind::MultiSampler,
     DeviceKind::DrumSampler,
     DeviceKind::Rex,
+    DeviceKind::OctoRex,
     DeviceKind::PluginHost,
     DeviceKind::DrumMachine,
     DeviceKind::ToneGen,
@@ -54,7 +65,11 @@ pub const ALL_KINDS: &[DeviceKind] = &[
     DeviceKind::Eq2,
     DeviceKind::Compressor,
     DeviceKind::LineMixer,
+    DeviceKind::LineMixer12,
     DeviceKind::GainTool,
+    DeviceKind::Pulsar,
+    DeviceKind::SpiderCv,
+    DeviceKind::Matrix,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,15 +107,20 @@ pub fn name(kind: DeviceKind) -> &'static str {
         DeviceKind::MultiSampler => "Multi Sampler",
         DeviceKind::DrumSampler => "Drum Sampler",
         DeviceKind::Rex => "Dr. Rex",
+        DeviceKind::OctoRex => "Dr. Octo Rex",
         DeviceKind::PluginHost => "Plugin Host (VST3)",
         DeviceKind::DrumMachine => "Drum Machine",
         DeviceKind::ToneGen => "Tone Generator",
         DeviceKind::Delay => "Digital Delay",
         DeviceKind::Reverb => "Reverb",
-        DeviceKind::Eq2 => "2-Band EQ",
+        DeviceKind::Eq2 => "4-Band EQ",
         DeviceKind::Compressor => "Compressor",
         DeviceKind::LineMixer => "Line Mixer 6:2",
+        DeviceKind::LineMixer12 => "Line Mixer 12:2",
         DeviceKind::GainTool => "Gain Tool",
+        DeviceKind::Pulsar => "Pulsar",
+        DeviceKind::SpiderCv => "Spider CV Merger & Splitter",
+        DeviceKind::Matrix => "Matrix Pattern Sequencer",
     }
 }
 
@@ -113,6 +133,7 @@ pub fn playable(kind: DeviceKind) -> bool {
             | DeviceKind::MultiSampler
             | DeviceKind::DrumSampler
             | DeviceKind::Rex
+            | DeviceKind::OctoRex
             | DeviceKind::PluginHost
             | DeviceKind::DrumMachine
     )
@@ -126,6 +147,7 @@ pub fn sample_slots(kind: DeviceKind) -> usize {
         DeviceKind::MultiSampler => multi_sampler::SLOTS,
         DeviceKind::DrumSampler => drum_sampler::SLOTS,
         DeviceKind::Rex => 1,
+        DeviceKind::OctoRex => octo_rex::SLOTS,
         DeviceKind::PluginHost => 1,
         _ => 0,
     }
@@ -163,26 +185,42 @@ pub fn sync_dynamic_params(device: &mut crate::graph::RackDevice) {
 
 pub fn inputs(kind: DeviceKind) -> &'static [PortSpec] {
     match kind {
-        DeviceKind::Synth
-        | DeviceKind::Sampler
-        | DeviceKind::MultiSampler
-        | DeviceKind::DrumSampler
-        | DeviceKind::Rex
-        | DeviceKind::PluginHost
-        | DeviceKind::DrumMachine => &[],
+        // Notes as CV+Gate cables (see devices::cv_to_note) - rolled out to
+        // every playable instrument now (started as a Synth-only proof of
+        // concept). Pulsar/Matrix/SpiderCv are pure CV utilities, not
+        // instruments, so they stay input-less/CV-only as before.
+        DeviceKind::Synth => &synth::INPUTS,
+        DeviceKind::Sampler => &sampler::INPUTS,
+        DeviceKind::MultiSampler => &multi_sampler::INPUTS,
+        DeviceKind::DrumSampler => &drum_sampler::INPUTS,
+        DeviceKind::Rex => &rex::INPUTS,
+        DeviceKind::OctoRex => &octo_rex::INPUTS,
+        DeviceKind::PluginHost => &plugin::INPUTS,
+        DeviceKind::DrumMachine => &drums::INPUTS,
+        DeviceKind::Pulsar => &[],
         DeviceKind::ToneGen => tone::INPUTS,
         DeviceKind::LineMixer => &mixer6::INPUTS,
-        DeviceKind::Delay
-        | DeviceKind::Reverb
-        | DeviceKind::Eq2
-        | DeviceKind::Compressor
-        | DeviceKind::GainTool => &STEREO_IN,
+        DeviceKind::LineMixer12 => &mixer12::INPUTS,
+        DeviceKind::Compressor => &comp::INPUTS,
+        DeviceKind::SpiderCv => &spider_cv::INPUTS,
+        DeviceKind::Matrix => &[],
+        DeviceKind::Delay | DeviceKind::Reverb | DeviceKind::Eq2 | DeviceKind::GainTool => {
+            &STEREO_IN
+        }
     }
 }
 
-pub fn outputs(_kind: DeviceKind) -> &'static [PortSpec] {
-    // Every current device has a stereo audio output pair.
-    &STEREO_OUT
+pub fn outputs(kind: DeviceKind) -> &'static [PortSpec] {
+    match kind {
+        // Pulsar/Matrix are pure CV sources - no audio output pair, so
+        // they're correctly excluded from `add_device`'s auto-route-to-
+        // Hardware-Interface logic (that check requires two Audio-kind
+        // outputs). Spider CV has no audio ports on either side.
+        DeviceKind::Pulsar => &pulsar::OUTPUTS,
+        DeviceKind::Matrix => &matrix::OUTPUTS,
+        DeviceKind::SpiderCv => &spider_cv::OUTPUTS,
+        _ => &STEREO_OUT,
+    }
 }
 
 pub fn default_params(kind: DeviceKind) -> Vec<f32> {
@@ -192,6 +230,7 @@ pub fn default_params(kind: DeviceKind) -> Vec<f32> {
         DeviceKind::MultiSampler => multi_sampler::default_params(),
         DeviceKind::DrumSampler => drum_sampler::default_params(),
         DeviceKind::Rex => rex::default_params(),
+        DeviceKind::OctoRex => octo_rex::default_params(),
         DeviceKind::PluginHost => plugin::default_params(),
         DeviceKind::DrumMachine => drums::default_params(),
         DeviceKind::ToneGen => tone::default_params(),
@@ -200,7 +239,11 @@ pub fn default_params(kind: DeviceKind) -> Vec<f32> {
         DeviceKind::Eq2 => eq::default_params(),
         DeviceKind::Compressor => comp::default_params(),
         DeviceKind::LineMixer => mixer6::default_params(),
+        DeviceKind::LineMixer12 => mixer12::default_params(),
         DeviceKind::GainTool => gain::default_params(),
+        DeviceKind::Pulsar => pulsar::default_params(),
+        DeviceKind::SpiderCv => spider_cv::default_params(),
+        DeviceKind::Matrix => matrix::default_params(),
     }
 }
 
@@ -212,10 +255,26 @@ pub fn height_units(kind: DeviceKind) -> u32 {
         DeviceKind::MultiSampler => 6,
         DeviceKind::DrumSampler => 6,
         DeviceKind::Rex => 2,
+        DeviceKind::OctoRex => 7,
         DeviceKind::PluginHost => 5,
         DeviceKind::DrumMachine => 3,
         DeviceKind::LineMixer => 2,
+        DeviceKind::LineMixer12 => 3,
         DeviceKind::ToneGen => 2,
+        // A plain `widgets::knob` is 62px tall; 1U's content height (70px
+        // rack unit minus the faceplate's 12px top+bottom margin = 58px)
+        // is already 4px too short for a SINGLE knob row, before either
+        // device's item-41 additions widened the row further. Two adjacent
+        // 1U devices showed this as the second one's opaque panel fill
+        // covering the first one's overflowing bottom edge (paint-order,
+        // same class of bug as item 36/37) - bumped to 2U for real
+        // headroom rather than chasing the exact pixel-level cause further.
+        DeviceKind::Delay => 2,
+        DeviceKind::Reverb => 2,
+        DeviceKind::Eq2 => 2,
+        DeviceKind::Compressor => 2,
+        DeviceKind::Pulsar => 2,
+        DeviceKind::Matrix => 2,
         _ => 1,
     }
 }
@@ -227,6 +286,7 @@ pub fn panel_color(kind: DeviceKind) -> Color32 {
         DeviceKind::MultiSampler => Color32::from_rgb(58, 56, 76),
         DeviceKind::DrumSampler => Color32::from_rgb(70, 56, 48),
         DeviceKind::Rex => Color32::from_rgb(82, 66, 40),
+        DeviceKind::OctoRex => Color32::from_rgb(86, 60, 34),
         DeviceKind::PluginHost => Color32::from_rgb(48, 62, 54),
         DeviceKind::DrumMachine => Color32::from_rgb(74, 52, 54),
         DeviceKind::ToneGen => Color32::from_rgb(58, 62, 70),
@@ -235,7 +295,11 @@ pub fn panel_color(kind: DeviceKind) -> Color32 {
         DeviceKind::Eq2 => Color32::from_rgb(70, 66, 50),
         DeviceKind::Compressor => Color32::from_rgb(60, 54, 68),
         DeviceKind::LineMixer => Color32::from_rgb(50, 60, 66),
+        DeviceKind::LineMixer12 => Color32::from_rgb(56, 68, 76),
         DeviceKind::GainTool => Color32::from_rgb(64, 58, 52),
+        DeviceKind::Pulsar => Color32::from_rgb(54, 50, 70),
+        DeviceKind::SpiderCv => Color32::from_rgb(46, 54, 58),
+        DeviceKind::Matrix => Color32::from_rgb(58, 46, 62),
     }
 }
 
@@ -265,6 +329,9 @@ pub fn front_ui(
         DeviceKind::Rex => {
             samples_changed = rex::front_ui(params, samples, cache, ui, &mut changes);
         }
+        DeviceKind::OctoRex => {
+            samples_changed = octo_rex::front_ui(params, samples, cache, ui, &mut changes);
+        }
         DeviceKind::PluginHost => {
             samples_changed = plugin::front_ui(params, samples, ui, &mut changes);
         }
@@ -275,7 +342,11 @@ pub fn front_ui(
         DeviceKind::Eq2 => eq::front_ui(params, ui, &mut changes),
         DeviceKind::Compressor => comp::front_ui(params, ui, &mut changes),
         DeviceKind::LineMixer => mixer6::front_ui(params, ui, &mut changes),
+        DeviceKind::LineMixer12 => mixer12::front_ui(params, ui, &mut changes),
         DeviceKind::GainTool => gain::front_ui(params, ui, &mut changes),
+        DeviceKind::Pulsar => pulsar::front_ui(params, ui, &mut changes),
+        DeviceKind::SpiderCv => spider_cv::front_ui(ui),
+        DeviceKind::Matrix => matrix::front_ui(params, ui, &mut changes),
     }
     (changes, samples_changed)
 }
@@ -308,6 +379,11 @@ pub fn make_dsp(
             std::array::from_fn(&mut resolve),
         )),
         DeviceKind::Rex => Box::new(rex::Dsp::new(params, resolve(0), sample_rate)),
+        DeviceKind::OctoRex => Box::new(octo_rex::Dsp::new(
+            params,
+            std::array::from_fn(&mut resolve),
+            sample_rate,
+        )),
         DeviceKind::PluginHost => Box::new(plugin::Dsp::new(
             params,
             samples.first().and_then(|p| p.as_ref()),
@@ -320,7 +396,11 @@ pub fn make_dsp(
         DeviceKind::Eq2 => Box::new(eq::Dsp::new(params)),
         DeviceKind::Compressor => Box::new(comp::Dsp::new(params)),
         DeviceKind::LineMixer => Box::new(mixer6::Dsp::new(params)),
+        DeviceKind::LineMixer12 => Box::new(mixer12::Dsp::new(params)),
         DeviceKind::GainTool => Box::new(gain::Dsp::new(params)),
+        DeviceKind::Pulsar => Box::new(pulsar::Dsp::new(params)),
+        DeviceKind::SpiderCv => Box::new(spider_cv::Dsp::new()),
+        DeviceKind::Matrix => Box::new(matrix::Dsp::new(params)),
     }
 }
 
@@ -365,6 +445,27 @@ pub(crate) fn polyblep(t: f64, dt: f64) -> f64 {
 #[inline]
 pub(crate) fn note_freq(note: u8) -> f64 {
     440.0 * 2f64.powf((note as f64 - 69.0) / 12.0)
+}
+
+/// Converts a "SEQ CV" input (bipolar -1..1) to a MIDI-range note number, for
+/// instruments' Sequencer Control input (Reason's term - see the reference
+/// doc's "Back of the Rack" section: audio/CV/gate/sequencer-control inputs
+/// are all the same family of jack, notes are just another CV+Gate signal).
+/// 0.0 = note 60 (middle C), -1.0/+1.0 = notes 0/120 - a full-range bipolar
+/// mapping, deliberately a different convention from a *modulation* CV like
+/// Tone Generator's PITCH CV (which multiplies an existing frequency by
+/// 2^cv) - this one encodes an absolute pitch, not a relative shift.
+#[inline]
+pub(crate) fn cv_to_note(cv: f32) -> u8 {
+    (60.0 + cv.clamp(-1.0, 1.0) * 60.0).round().clamp(0.0, 127.0) as u8
+}
+
+/// Inverse of `cv_to_note` - used by the engine to inject a sequencer/
+/// keyboard note as a SEQ CV/GATE signal (`Track::via_cv`) instead of
+/// calling `note_on` directly.
+#[inline]
+pub(crate) fn note_to_cv(note: u8) -> f32 {
+    (note as f32 - 60.0) / 60.0
 }
 
 /// Shared LOAD-sample button: shows the current file name, opens a native

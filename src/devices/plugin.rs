@@ -1,3 +1,4 @@
+use super::{PortKind, PortSpec, cv_to_note};
 use crate::graph::{DeviceDsp, MAX_BLOCK, ProcessCtx};
 use crate::plugin_host::{self, ParamInfo};
 use crate::widgets;
@@ -12,6 +13,14 @@ use vst3_host::{AudioBuffers, MidiChannel, Plugin};
 // Params: dynamic - one normalized 0..1 value per plugin parameter, in the
 // plugin's parameter order (see plugin_host::param_info). Sample slot 0
 // holds the .vst3 path (reusing sample-slot persistence).
+//
+// Rear panel: SEQ CV + SEQ GATE (see synth.rs's header comment) - forwards
+// to the plugin exactly like a keyboard/sequencer note would.
+
+pub const INPUTS: [PortSpec; 2] = [
+    PortSpec { name: "SEQ CV", kind: PortKind::Cv },
+    PortSpec { name: "SEQ GATE", kind: PortKind::Cv },
+];
 
 pub fn default_params() -> Vec<f32> {
     Vec::new()
@@ -134,6 +143,8 @@ pub struct Dsp {
     buffers: AudioBuffers,
     last_tempo: f64,
     last_playing: bool,
+    seq_gate_on: bool,
+    seq_gate_note: u8,
 }
 
 impl Dsp {
@@ -149,6 +160,8 @@ impl Dsp {
             buffers: AudioBuffers::new(2, 2, MAX_BLOCK, sample_rate),
             last_tempo: 0.0,
             last_playing: false,
+            seq_gate_on: false,
+            seq_gate_note: 0,
         }
     }
 }
@@ -182,11 +195,25 @@ impl DeviceDsp for Dsp {
 
     fn process(
         &mut self,
-        _inputs: &[Vec<f32>],
+        inputs: &[Vec<f32>],
         outputs: &mut [Vec<f32>],
         frames: usize,
         ctx: &ProcessCtx,
     ) {
+        if inputs.len() >= 2 {
+            for (&cv, &gate) in inputs[0][..frames].iter().zip(inputs[1][..frames].iter()) {
+                let gate_on = gate >= 0.5;
+                if gate_on && !self.seq_gate_on {
+                    let note = cv_to_note(cv);
+                    self.seq_gate_note = note;
+                    self.note_on(note, gate.clamp(0.0, 1.0));
+                } else if !gate_on && self.seq_gate_on {
+                    self.note_off(self.seq_gate_note);
+                }
+                self.seq_gate_on = gate_on;
+            }
+        }
+
         let Some(plugin) = &mut self.plugin else {
             outputs[0][..frames].fill(0.0);
             outputs[1][..frames].fill(0.0);
@@ -221,5 +248,31 @@ impl DeviceDsp for Dsp {
             outputs[0][..frames].fill(0.0);
             outputs[1][..frames].fill(0.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> ProcessCtx {
+        ProcessCtx { sample_rate: 44100.0, tempo_bpm: 120.0, playing: true, start_beats: 0.0 }
+    }
+
+    #[test]
+    fn a_seq_gate_rising_edge_updates_edge_state_even_with_no_plugin_loaded() {
+        // No .vst3 installed in this sandbox (see plugin_host's own notes) -
+        // this verifies the edge-detection bookkeeping itself, independent
+        // of whether a real plugin is loaded to actually receive the note.
+        let mut dsp = Dsp::new(&[], None, 44100.0);
+        let frames = 64;
+        let mut inputs = vec![vec![0.5f32; frames], vec![0.0f32; frames]];
+        for i in 32..frames {
+            inputs[1][i] = 1.0; // gate rises partway through the block and stays high
+        }
+        let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        dsp.process(&inputs, &mut outputs, frames, &ctx());
+        assert!(dsp.seq_gate_on);
+        assert_eq!(dsp.seq_gate_note, cv_to_note(0.5));
     }
 }

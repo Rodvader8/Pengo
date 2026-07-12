@@ -1,4 +1,4 @@
-use super::{Adsr, EnvStage, Smoothed, Svf, note_freq, polyblep};
+use super::{Adsr, EnvStage, PortKind, PortSpec, Smoothed, Svf, cv_to_note, note_freq, polyblep};
 use crate::graph::{DeviceDsp, ProcessCtx};
 use crate::widgets;
 use egui::{RichText, Ui};
@@ -7,6 +7,18 @@ use egui::{RichText, Ui};
 // PolyBLEP saw/square/sine oscillators, TPT state-variable lowpass with a
 // full ADSR filter envelope + velocity control, amp ADSR, glide, LFO to
 // pitch/cutoff, and a built-in stereo chorus.
+//
+// Rear panel: SEQ CV + SEQ GATE inputs (Reason's "Sequencer Control" jack -
+// see `devices::cv_to_note` for the CV convention). A rising edge on GATE
+// triggers a note at whatever pitch SEQ CV encodes at that instant (GATE's
+// own level doubles as velocity); a falling edge releases that same note,
+// even if CV has since drifted - the note is snapshotted at trigger time.
+// This is the proof-of-concept for routing notes as ordinary CV+Gate
+// cables (e.g. from a future Player device) alongside the existing direct
+// note_on/note_off dispatch from the keyboard/sequencer, which is
+// untouched and keeps working exactly as before. Unpatched inputs read as
+// silence (0.0), so an idle GATE never fires - existing behaviour for a
+// synth with nothing cabled into its rear CV inputs is unchanged.
 //
 // Params (append-only - never reorder; old projects/patches are padded
 // with the defaults below):
@@ -33,6 +45,11 @@ const WAVE_NAMES: [&str; 3] = ["SAW", "SQR", "SIN"];
 const PLAY_MODE_NAMES: [&str; 3] = ["POLY", "MONO", "LEGA"];
 const VOICES: usize = 8;
 pub const PARAMS: usize = 30;
+
+pub const INPUTS: [PortSpec; 2] = [
+    PortSpec { name: "SEQ CV", kind: PortKind::Cv },
+    PortSpec { name: "SEQ GATE", kind: PortKind::Cv },
+];
 
 pub fn default_params() -> Vec<f32> {
     vec![
@@ -307,6 +324,11 @@ pub struct Dsp {
     /// Held-note stack for mono last-note priority.
     held: [HeldNote; 16],
     held_len: usize,
+    /// Rear SEQ CV/GATE input edge-detection: was the gate high last sample,
+    /// and which note did it trigger (so a falling edge releases the right
+    /// note even if CV has drifted since).
+    seq_gate_on: bool,
+    seq_gate_note: u8,
 }
 
 impl Dsp {
@@ -330,6 +352,8 @@ impl Dsp {
             chorus: Chorus::new(sample_rate),
             held: [HeldNote { note: 0, velocity: 1.0 }; 16],
             held_len: 0,
+            seq_gate_on: false,
+            seq_gate_note: 0,
         }
     }
 
@@ -469,7 +493,7 @@ impl DeviceDsp for Dsp {
 
     fn process(
         &mut self,
-        _inputs: &[Vec<f32>],
+        inputs: &[Vec<f32>],
         outputs: &mut [Vec<f32>],
         frames: usize,
         ctx: &ProcessCtx,
@@ -477,6 +501,7 @@ impl DeviceDsp for Dsp {
         if outputs.len() < 2 {
             return;
         }
+        let has_seq_input = inputs.len() >= 2;
 
         let sr = ctx.sample_rate;
         let p = &self.params;
@@ -500,6 +525,19 @@ impl DeviceDsp for Dsp {
         right[0][..frames].fill(0.0);
 
         for i in 0..frames {
+            if has_seq_input {
+                let gate = inputs[1][i];
+                let gate_on = gate >= 0.5;
+                if gate_on && !self.seq_gate_on {
+                    let note = cv_to_note(inputs[0][i]);
+                    self.seq_gate_note = note;
+                    self.note_on(note, gate.clamp(0.0, 1.0));
+                } else if !gate_on && self.seq_gate_on {
+                    self.note_off(self.seq_gate_note);
+                }
+                self.seq_gate_on = gate_on;
+            }
+
             self.lfo_phase += lfo_rate / sr;
             if self.lfo_phase >= 1.0 {
                 self.lfo_phase -= 1.0;
@@ -556,5 +594,77 @@ impl DeviceDsp for Dsp {
             left[0][i] = l;
             right[0][i] = r;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> ProcessCtx {
+        ProcessCtx { sample_rate: 44100.0, tempo_bpm: 120.0, playing: true, start_beats: 0.0 }
+    }
+
+    #[test]
+    fn an_unpatched_seq_input_never_triggers_a_note() {
+        let params = default_params();
+        let mut dsp = Dsp::new(&params, 44100.0);
+        let frames = 512;
+        // Two rows of pure silence - exactly what the engine feeds an
+        // unconnected input pair.
+        let inputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        dsp.process(&inputs, &mut outputs, frames, &ctx());
+        assert!(!dsp.voices.iter().any(|v| v.gate), "silence on SEQ GATE must never trigger a voice");
+    }
+
+    #[test]
+    fn a_rising_gate_edge_triggers_a_note_at_the_cv_pitch_with_gate_level_as_velocity() {
+        let params = default_params();
+        let mut dsp = Dsp::new(&params, 44100.0);
+        let frames = 256;
+        let mut inputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        // CV 0.5 -> note 90; gate rises to 0.8 partway through the block.
+        for s in &mut inputs[0] {
+            *s = 0.5;
+        }
+        for i in 128..frames {
+            inputs[1][i] = 0.8;
+        }
+        let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        dsp.process(&inputs, &mut outputs, frames, &ctx());
+        let voice = dsp.voices.iter().find(|v| v.gate).expect("gate rising edge should have triggered a voice");
+        assert_eq!(voice.note, cv_to_note(0.5));
+        assert!((voice.velocity - 0.8).abs() < 1e-6, "gate level should set velocity, got {}", voice.velocity);
+    }
+
+    #[test]
+    fn a_falling_gate_edge_releases_the_note_it_triggered() {
+        let params = default_params();
+        let mut dsp = Dsp::new(&params, 44100.0);
+        let frames = 256;
+        let mut inputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        for s in &mut inputs[0] {
+            *s = 0.0; // note 60
+        }
+        for i in 0..200 {
+            inputs[1][i] = 1.0; // gate high for most of the block
+        }
+        let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        dsp.process(&inputs, &mut outputs, frames, &ctx());
+        let voice = dsp.voices.iter().find(|v| v.note == 60).expect("should have triggered note 60");
+        assert!(!voice.gate, "gate falling edge should have released the voice");
+    }
+
+    #[test]
+    fn direct_note_on_still_works_unaffected_by_an_idle_seq_input() {
+        let params = default_params();
+        let mut dsp = Dsp::new(&params, 44100.0);
+        dsp.note_on(64, 1.0); // keyboard/sequencer path, unrelated to SEQ CV
+        let frames = 64;
+        let inputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        dsp.process(&inputs, &mut outputs, frames, &ctx());
+        assert!(dsp.voices.iter().any(|v| v.gate && v.note == 64), "direct note_on must still work with an idle SEQ input present");
     }
 }

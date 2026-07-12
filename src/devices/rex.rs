@@ -1,4 +1,4 @@
-use super::{Smoothed, Svf, sample_slot_button};
+use super::{PortKind, PortSpec, Smoothed, Svf, cv_to_note, sample_slot_button};
 use crate::graph::{DeviceDsp, ProcessCtx};
 use crate::sample::{SampleCache, SampleData};
 use crate::widgets;
@@ -20,14 +20,39 @@ use std::sync::Arc;
 //   0 root key (36..96)   1 sensitivity 0..1   2 pitch semitones -24..24
 //   3 cutoff Hz   4 resonance 0..1   5 level 0..1
 //   6 loop length beats (1..64)   7 tempo sync (0/1)
+// Items 8+ appended after the original 8 (format-stability: never insert in
+// the middle) for manual slice editing:
+//   8 manual mode (0/1) - off reproduces the exact pre-manual-editing
+//     behaviour (slices always come live from `detect_slices` at the
+//     current SENS).
+//   9..9+MAX_SLICES manual slice positions, each a fraction 0.0..1.0 of the
+//     loop's length, or -1.0 for an unused slot. Fractions (not raw frame
+//     offsets) so they stay meaningful if the loaded sample is swapped for
+//     one of a different length. Sorted/deduped when read, so add-order
+//     doesn't matter; a slot's *index* is what stays stable across frames
+//     (for egui's drag-by-id tracking) - deleting resets a slot to -1.0
+//     rather than compacting the array.
 //
 // Sample slots: 0 = the loop.
 
 const VOICES: usize = 8;
 pub const MAX_SLICES: usize = 32;
+const MANUAL_MODE: usize = 8;
+const MANUAL_SLOTS: usize = 9;
+
+// Rear panel: SEQ CV + SEQ GATE (see synth.rs's header comment). Notes
+// select slices here rather than pitch, same as always - cv_to_note's
+// output just becomes the "key" that Dr. Rex's existing note_on already
+// interprets as ROOT+slice-index (or ROOT-1 for the whole loop).
+pub const INPUTS: [PortSpec; 2] = [
+    PortSpec { name: "SEQ CV", kind: PortKind::Cv },
+    PortSpec { name: "SEQ GATE", kind: PortKind::Cv },
+];
 
 pub fn default_params() -> Vec<f32> {
-    vec![48.0, 0.5, 0.0, 16000.0, 0.1, 0.8, 16.0, 1.0]
+    let mut p = vec![48.0, 0.5, 0.0, 16000.0, 0.1, 0.8, 16.0, 1.0, 0.0];
+    p.extend(std::iter::repeat_n(-1.0, MAX_SLICES));
+    p
 }
 
 pub fn front_ui(
@@ -42,9 +67,13 @@ pub fn front_ui(
         ui.vertical(|ui| {
             ui.add_space(6.0);
             samples_changed |= sample_slot_button(ui, &mut samples[0], cache, 140.0);
-            // Waveform + slice markers (recomputed live as SENS is dragged).
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(140.0, 44.0), egui::Sense::hover());
+            // Waveform + slice markers. Auto mode: recomputed live from SENS
+            // every frame, read-only. Manual mode: markers come from the
+            // persisted MANUAL_SLOTS params and are click/drag/right-click
+            // editable directly on the waveform.
+            let manual_mode = params[MANUAL_MODE] >= 0.5;
+            let (rect, waveform_resp) =
+                ui.allocate_exact_size(egui::vec2(140.0, 44.0), egui::Sense::click());
             let painter = ui.painter();
             painter.rect_filled(rect, 2.0, crate::theme::LCD_BG);
             let mut slice_count = 0;
@@ -63,14 +92,66 @@ pub fn front_ui(
                         egui::Stroke::new(1.0, crate::theme::LCD_TEXT),
                     );
                 }
-                let markers = detect_slices(&data, params[1]);
-                slice_count = markers.len();
-                for &m in &markers {
-                    let x = rect.left() + (m as f32 / ch.len().max(1) as f32) * rect.width();
-                    painter.line_segment(
-                        [egui::pos2(x, rect.top() + 1.0), egui::pos2(x, rect.bottom() - 1.0)],
-                        egui::Stroke::new(1.0, crate::theme::ACCENT),
-                    );
+
+                if manual_mode {
+                    let mut hit_marker = false;
+                    for slot in 0..MAX_SLICES {
+                        let frac = params[MANUAL_SLOTS + slot];
+                        if frac < 0.0 {
+                            continue;
+                        }
+                        slice_count += 1;
+                        let x = rect.left() + frac * rect.width();
+                        let marker_rect = egui::Rect::from_center_size(
+                            egui::pos2(x, rect.center().y),
+                            egui::vec2(8.0, rect.height()),
+                        );
+                        let id = ui.id().with(("rex_slice", slot));
+                        let resp = ui.interact(marker_rect, id, egui::Sense::click_and_drag());
+                        if resp.hovered() || resp.dragged() {
+                            hit_marker = true;
+                        }
+                        let delta = resp.drag_delta().x;
+                        if delta != 0.0 {
+                            let new_frac = (frac + delta / rect.width()).clamp(0.0, 1.0);
+                            params[MANUAL_SLOTS + slot] = new_frac;
+                            changes.push((MANUAL_SLOTS + slot, new_frac));
+                            samples_changed = true;
+                        }
+                        if resp.secondary_clicked() {
+                            params[MANUAL_SLOTS + slot] = -1.0;
+                            changes.push((MANUAL_SLOTS + slot, -1.0));
+                            samples_changed = true;
+                            slice_count -= 1;
+                        }
+                        let color = if resp.dragged() { crate::theme::TEXT } else { crate::theme::ACCENT };
+                        painter.line_segment(
+                            [egui::pos2(x, rect.top() + 1.0), egui::pos2(x, rect.bottom() - 1.0)],
+                            egui::Stroke::new(if resp.hovered() { 2.0 } else { 1.0 }, color),
+                        );
+                    }
+                    // A plain click on empty waveform (not on a marker) adds
+                    // a new one, in the first free slot.
+                    if waveform_resp.clicked()
+                        && !hit_marker
+                        && let Some(pos) = waveform_resp.interact_pointer_pos()
+                        && let Some(slot) = (0..MAX_SLICES).find(|&s| params[MANUAL_SLOTS + s] < 0.0)
+                    {
+                        let frac = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                        params[MANUAL_SLOTS + slot] = frac;
+                        changes.push((MANUAL_SLOTS + slot, frac));
+                        samples_changed = true;
+                    }
+                } else {
+                    let markers = detect_slices(&data, params[1]);
+                    slice_count = markers.len();
+                    for &m in &markers {
+                        let x = rect.left() + (m as f32 / ch.len().max(1) as f32) * rect.width();
+                        painter.line_segment(
+                            [egui::pos2(x, rect.top() + 1.0), egui::pos2(x, rect.bottom() - 1.0)],
+                            egui::Stroke::new(1.0, crate::theme::ACCENT),
+                        );
+                    }
                 }
             } else {
                 painter.text(
@@ -86,6 +167,33 @@ pub fn front_ui(
                     .size(8.0)
                     .color(crate::theme::TEXT_DIM),
             );
+            ui.horizontal(|ui| {
+                let mut manual = manual_mode;
+                if widgets::toggle_button(ui, &mut manual, "MANUAL")
+                    .on_hover_text("Click waveform to add a slice, drag to move, right-click to remove")
+                    .changed()
+                {
+                    params[MANUAL_MODE] = if manual { 1.0 } else { 0.0 };
+                    changes.push((MANUAL_MODE, params[MANUAL_MODE]));
+                    samples_changed = true;
+                    let all_empty = params[MANUAL_SLOTS..MANUAL_SLOTS + MAX_SLICES]
+                        .iter()
+                        .all(|&f| f < 0.0);
+                    if manual && all_empty {
+                        seed_manual_slices(params, samples, cache, changes);
+                    }
+                }
+                if ui
+                    .small_button("DETECT")
+                    .on_hover_text("Re-run auto-detection at the current SENS, replacing manual edits")
+                    .clicked()
+                {
+                    params[MANUAL_MODE] = 1.0;
+                    changes.push((MANUAL_MODE, 1.0));
+                    samples_changed = true;
+                    seed_manual_slices(params, samples, cache, changes);
+                }
+            });
         });
         ui.add_space(10.0);
 
@@ -140,6 +248,30 @@ pub fn front_ui(
     samples_changed
 }
 
+/// Fills every manual slot from a fresh auto-detect pass at the current
+/// SENS, replacing whatever was there before. Shared by the MANUAL toggle's
+/// first-time seed and the explicit DETECT button.
+fn seed_manual_slices(
+    params: &mut [f32],
+    samples: &[Option<PathBuf>],
+    cache: &mut SampleCache,
+    changes: &mut Vec<(usize, f32)>,
+) {
+    let Some(data) = samples[0].as_ref().and_then(|p| cache.get_or_load(p)) else {
+        return;
+    };
+    let detected = detect_slices(&data, params[1]);
+    let total = data.frames().max(1);
+    for slot in 0..MAX_SLICES {
+        let frac = detected
+            .get(slot)
+            .map(|&frame| frame as f32 / total as f32)
+            .unwrap_or(-1.0);
+        params[MANUAL_SLOTS + slot] = frac;
+        changes.push((MANUAL_SLOTS + slot, frac));
+    }
+}
+
 #[derive(Clone, Copy)]
 struct SliceVoice {
     active: bool,
@@ -185,6 +317,8 @@ pub struct Dsp {
     wsola: Wsola,
     loop_scratch_l: Vec<f32>,
     loop_scratch_r: Vec<f32>,
+    seq_gate_on: bool,
+    seq_gate_note: u8,
 }
 
 impl Dsp {
@@ -193,7 +327,7 @@ impl Dsp {
         p.copy_from_slice(&params[..8]);
         let slices = sample
             .as_deref()
-            .map(|s| detect_slices(s, p[1]))
+            .map(|s| effective_slices(s, params))
             .unwrap_or_else(|| vec![0]);
         Self {
             sample,
@@ -208,6 +342,8 @@ impl Dsp {
             wsola: Wsola::new(sample_rate, crate::graph::MAX_BLOCK),
             loop_scratch_l: vec![0.0; crate::graph::MAX_BLOCK],
             loop_scratch_r: vec![0.0; crate::graph::MAX_BLOCK],
+            seq_gate_on: false,
+            seq_gate_note: 0,
         }
     }
 }
@@ -263,11 +399,25 @@ impl DeviceDsp for Dsp {
 
     fn process(
         &mut self,
-        _inputs: &[Vec<f32>],
+        inputs: &[Vec<f32>],
         outputs: &mut [Vec<f32>],
         frames: usize,
         ctx: &ProcessCtx,
     ) {
+        if inputs.len() >= 2 {
+            for (&cv, &gate) in inputs[0][..frames].iter().zip(inputs[1][..frames].iter()) {
+                let gate_on = gate >= 0.5;
+                if gate_on && !self.seq_gate_on {
+                    let note = cv_to_note(cv);
+                    self.seq_gate_note = note;
+                    self.note_on(note, gate.clamp(0.0, 1.0));
+                } else if !gate_on && self.seq_gate_on {
+                    self.note_off(self.seq_gate_note);
+                }
+                self.seq_gate_on = gate_on;
+            }
+        }
+
         let sr = ctx.sample_rate;
         let pitch = self.params[2];
         let cutoff = self.params[3];
@@ -365,6 +515,36 @@ impl DeviceDsp for Dsp {
 const ANALYSIS_FRAME_MS: f64 = 10.0;
 const DEBOUNCE_MS: f64 = 60.0;
 
+/// Reads the manual slice slots out of `params` (fractions 0.0..1.0, -1.0 =
+/// unused), converts to frame offsets, sorted + deduped. Empty if none are
+/// set. Defensive against a shorter-than-expected `params` slice (padded to
+/// full length by `Rack::normalize`/`apply_patch` in normal operation, but
+/// direct `Dsp::new` callers - e.g. tests - might not always do that).
+fn manual_slice_frames(params: &[f32], total_frames: usize) -> Vec<usize> {
+    let mut frames: Vec<usize> = (0..MAX_SLICES)
+        .filter_map(|slot| params.get(MANUAL_SLOTS + slot).copied())
+        .filter(|&f| f >= 0.0)
+        .map(|f| ((f * total_frames as f32) as usize).min(total_frames.saturating_sub(1)))
+        .collect();
+    frames.sort_unstable();
+    frames.dedup();
+    frames
+}
+
+/// The slice list a device should actually play: the manual list when
+/// manual mode is on and non-empty, otherwise live auto-detection (the
+/// original, only behaviour before manual editing existed).
+fn effective_slices(sample: &SampleData, params: &[f32]) -> Vec<usize> {
+    let manual_mode = params.get(MANUAL_MODE).is_some_and(|&v| v >= 0.5);
+    if manual_mode {
+        let manual = manual_slice_frames(params, sample.frames());
+        if !manual.is_empty() {
+            return manual;
+        }
+    }
+    detect_slices(sample, params.get(1).copied().unwrap_or(0.5))
+}
+
 /// Sample-frame offsets where slices start. Always starts with 0; capped at
 /// MAX_SLICES. Higher `sensitivity` (0..1) detects more, smaller onsets.
 pub fn detect_slices(sample: &SampleData, sensitivity: f32) -> Vec<usize> {
@@ -433,7 +613,10 @@ pub fn detect_slices(sample: &SampleData, sensitivity: f32) -> Vec<usize> {
 
 const WSOLA_WINDOW_MS: f64 = 40.0;
 
-struct Wsola {
+/// `pub(super)`: reused by `octo_rex.rs` (Dr. Octo Rex is 8 independent
+/// loops, each with its own whole-loop time-stretch state) rather than
+/// duplicating this algorithm.
+pub(super) struct Wsola {
     window: Vec<f32>,
     hop_out: usize,
     overlap: usize,
@@ -449,7 +632,7 @@ struct Wsola {
 }
 
 impl Wsola {
-    fn new(sample_rate: f64, max_block: usize) -> Self {
+    pub(super) fn new(sample_rate: f64, max_block: usize) -> Self {
         let n = ((sample_rate * WSOLA_WINDOW_MS / 1000.0) as usize).max(8);
         let hop_out = (n / 2).max(4);
         let overlap = n - hop_out;
@@ -477,7 +660,7 @@ impl Wsola {
 
     /// Runs hops until at least `want` samples are buffered, the source is
     /// exhausted, or `max_hops` is hit (bounds worst-case work per call).
-    fn fill(&mut self, sample: &SampleData, speed: f64, want: usize, max_hops: usize) {
+    pub(super) fn fill(&mut self, sample: &SampleData, speed: f64, want: usize, max_hops: usize) {
         let frames = sample.frames();
         let n = self.window.len();
         let stereo = sample.channels.len() > 1;
@@ -538,7 +721,7 @@ impl Wsola {
 
     /// Pops up to `frames` stretched stereo samples into `left`/`right`
     /// (from index `at`). Returns how many were actually available.
-    fn drain(&mut self, left: &mut [f32], right: &mut [f32], at: usize, frames: usize) -> usize {
+    pub(super) fn drain(&mut self, left: &mut [f32], right: &mut [f32], at: usize, frames: usize) -> usize {
         let n = frames.min(self.out_l.len());
         for i in 0..n {
             left[at + i] = self.out_l.pop_front().unwrap_or(0.0);
@@ -547,13 +730,13 @@ impl Wsola {
         n
     }
 
-    fn done(&self) -> bool {
+    pub(super) fn done(&self) -> bool {
         self.exhausted && self.out_l.is_empty()
     }
 
     /// Restarts from the beginning of the source without reallocating -
     /// safe to call from `note_on` on the audio thread.
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.acc_l.fill(0.0);
         self.acc_r.fill(0.0);
         self.out_l.clear();
@@ -708,6 +891,51 @@ mod detect_tests {
         let markers = detect_slices(&sample, 1.0);
         assert!(markers.len() <= MAX_SLICES);
     }
+
+    #[test]
+    fn manual_mode_off_ignores_stored_manual_slots() {
+        let sample = silence_with_bursts(40_000, &[0, 20_000]);
+        let mut params = default_params();
+        params[MANUAL_SLOTS] = 0.5; // a manual slot set, but mode is off
+        let effective = effective_slices(&sample, &params);
+        let auto = detect_slices(&sample, params[1]);
+        assert_eq!(effective, auto, "manual slots must be ignored while manual mode is off");
+    }
+
+    #[test]
+    fn manual_mode_on_uses_sorted_deduped_manual_positions() {
+        let sample = silence_with_bursts(100_000, &[]);
+        let mut params = default_params();
+        params[MANUAL_MODE] = 1.0;
+        params[MANUAL_SLOTS] = 0.5; // out of order and...
+        params[MANUAL_SLOTS + 1] = 0.1;
+        params[MANUAL_SLOTS + 2] = 0.5; // ...a duplicate
+        let effective = effective_slices(&sample, &params);
+        assert_eq!(effective, vec![10_000, 50_000], "expected sorted, deduped frame offsets");
+    }
+
+    #[test]
+    fn manual_mode_on_with_no_slots_set_falls_back_to_auto_detect() {
+        let sample = silence_with_bursts(40_000, &[0, 20_000]);
+        let mut params = default_params();
+        params[MANUAL_MODE] = 1.0; // on, but every slot is still -1.0
+        let effective = effective_slices(&sample, &params);
+        let auto = detect_slices(&sample, params[1]);
+        assert_eq!(effective, auto);
+    }
+
+    #[test]
+    fn a_short_pre_manual_editing_params_slice_does_not_panic_and_uses_auto_detect() {
+        // An old saved patch/project from before manual slicing existed
+        // only has the original 8 params - `Rack::normalize`/`apply_patch`
+        // pad it in normal operation, but the DSP-facing helpers must not
+        // assume that already happened.
+        let sample = silence_with_bursts(40_000, &[0, 20_000]);
+        let old_params = vec![48.0, 0.5, 0.0, 16000.0, 0.1, 0.8, 16.0, 1.0];
+        let effective = effective_slices(&sample, &old_params);
+        let auto = detect_slices(&sample, old_params[1]);
+        assert_eq!(effective, auto);
+    }
 }
 
 #[cfg(test)]
@@ -776,5 +1004,21 @@ mod dsp_tests {
         let mut outputs = vec![vec![0.0f32; 1024], vec![0.0f32; 1024]];
         dsp.process(&[], &mut outputs, 1024, &ctx(44100.0, 120.0));
         assert!(any_nonzero(&outputs[0]), "loop trigger produced no audio");
+    }
+
+    #[test]
+    fn a_seq_gate_rising_edge_plays_the_slice_at_the_cv_key() {
+        let sample = two_burst_loop();
+        let mut params = default_params();
+        params[0] = 48.0; // ROOT
+        let mut dsp = Dsp::new(&params, Some(sample), 44100.0);
+        let frames = 512;
+        // cv_to_note(-0.2) == 48 == ROOT == slice 0.
+        let mut inputs = vec![vec![-0.2f32; frames], vec![0.0f32; frames]];
+        inputs[1][10] = 1.0;
+        let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        dsp.process(&inputs, &mut outputs, frames, &ctx(44100.0, 120.0));
+        assert_eq!(cv_to_note(-0.2), 48);
+        assert!(any_nonzero(&outputs[0]), "SEQ GATE rising edge should have played slice 0");
     }
 }

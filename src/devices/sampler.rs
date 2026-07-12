@@ -1,4 +1,4 @@
-use super::{Adsr, EnvStage, Smoothed, Svf, sample_slot_button};
+use super::{Adsr, EnvStage, PortKind, PortSpec, Smoothed, Svf, cv_to_note, sample_slot_button};
 use crate::graph::{DeviceDsp, ProcessCtx};
 use crate::sample::{SampleCache, SampleData};
 use crate::widgets;
@@ -16,9 +16,23 @@ use std::sync::Arc;
 //
 // Sample slots: 0..2 = round-robin alternates (strict cycle, empty slots
 // skipped; slot 0 alone behaves like the original single-sample Sampler).
+//
+// Rear panel: SEQ CV + SEQ GATE inputs (Reason's "Sequencer Control" jack -
+// see `devices::cv_to_note`), same mechanism as Poly Synth's - a rising
+// edge triggers a note at the CV's pitch (gate level = velocity), a
+// falling edge releases it. Edge detection runs once per sample in its own
+// pass before the per-voice loop below, so multiple triggers within one
+// audio block are block-quantized rather than sample-accurate (fine for
+// anything at musical tempo - Matrix's fastest practical rate is nowhere
+// close to one audio block).
 
 pub const SLOTS: usize = 3;
 const VOICES: usize = 8;
+
+pub const INPUTS: [PortSpec; 2] = [
+    PortSpec { name: "SEQ CV", kind: PortKind::Cv },
+    PortSpec { name: "SEQ GATE", kind: PortKind::Cv },
+];
 const NOTE_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
@@ -159,6 +173,8 @@ pub struct Dsp {
     counter: u64,
     rr: usize,
     level: Smoothed,
+    seq_gate_on: bool,
+    seq_gate_note: u8,
 }
 
 impl Dsp {
@@ -172,6 +188,8 @@ impl Dsp {
             counter: 0,
             rr: 0,
             level: Smoothed::new(p[7]),
+            seq_gate_on: false,
+            seq_gate_note: 0,
         }
     }
 }
@@ -228,11 +246,25 @@ impl DeviceDsp for Dsp {
 
     fn process(
         &mut self,
-        _inputs: &[Vec<f32>],
+        inputs: &[Vec<f32>],
         outputs: &mut [Vec<f32>],
         frames: usize,
         ctx: &ProcessCtx,
     ) {
+        if inputs.len() >= 2 {
+            for (&cv, &gate) in inputs[0][..frames].iter().zip(inputs[1][..frames].iter()) {
+                let gate_on = gate >= 0.5;
+                if gate_on && !self.seq_gate_on {
+                    let note = cv_to_note(cv);
+                    self.seq_gate_note = note;
+                    self.note_on(note, gate.clamp(0.0, 1.0));
+                } else if !gate_on && self.seq_gate_on {
+                    self.note_off(self.seq_gate_note);
+                }
+                self.seq_gate_on = gate_on;
+            }
+        }
+
         let sr = ctx.sample_rate;
         let [root, cutoff, res, atk, dec, sus, rel, _] = self.params;
         let (left, right) = outputs.split_at_mut(1);
@@ -303,5 +335,24 @@ mod tests {
             let v = dsp.voices.iter().max_by_key(|v| v.age).unwrap();
             assert_eq!(v.slot, expected);
         }
+    }
+
+    #[test]
+    fn a_seq_gate_rising_edge_triggers_a_voice_at_the_cv_pitch() {
+        let mut dsp = Dsp::new(&default_params(), [tone(0.1), None, None]);
+        let frames = 64;
+        let mut inputs = vec![vec![0.5f32; frames], vec![0.0f32; frames]];
+        for i in 32..frames {
+            inputs[1][i] = 1.0; // gate rises partway through the block and stays high
+        }
+        let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        dsp.process(&inputs, &mut outputs, frames, &ProcessCtx {
+            sample_rate: 44100.0,
+            tempo_bpm: 120.0,
+            playing: true,
+            start_beats: 0.0,
+        });
+        let v = dsp.voices.iter().find(|v| v.gate).expect("gate rising edge should trigger a voice");
+        assert_eq!(v.note, cv_to_note(0.5));
     }
 }

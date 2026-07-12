@@ -4,6 +4,46 @@ use egui::{Color32, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, vec2};
 // Shared hardware-style widgets. Every device panel uses these so the rack
 // stays visually consistent (see .claude/skills/faceplate-style).
 
+// Fake-3D shading for raised circular elements (knob caps, screws, fader
+// caps): egui's Painter has no gradient/blur primitive, so depth is faked
+// with a couple of cheap layered, semi-transparent shapes instead of one
+// flat fill - a soft shadow offset toward the lower-right, and a small
+// specular highlight toward the upper-left. Light source is consistently
+// upper-left everywhere these are used, so the whole rack reads as lit
+// from one direction rather than each control looking lit differently.
+
+/// Soft drop-shadow beneath a raised circular element. Draw this BEFORE
+/// the element's own fill so the shadow only shows at the edges it pokes
+/// out from behind.
+fn circle_shadow(painter: &egui::Painter, center: Pos2, radius: f32) {
+    let offset = vec2(radius * 0.16, radius * 0.24);
+    painter.circle_filled(center + offset * 1.7, radius * 1.05, Color32::from_black_alpha(30));
+    painter.circle_filled(center + offset, radius * 1.0, Color32::from_black_alpha(50));
+}
+
+/// Specular highlight on a raised circular cap: a soft-edged lighter patch
+/// toward the light source, faking a curved-metal reflection. Draw this
+/// AFTER the element's own fill (and before any dark position mark drawn
+/// on top, so the mark stays legible).
+fn circle_highlight(painter: &egui::Painter, center: Pos2, radius: f32) {
+    let hot = center + vec2(-radius * 0.35, -radius * 0.42);
+    painter.circle_filled(hot, radius * 0.62, Color32::from_white_alpha(16));
+    painter.circle_filled(hot, radius * 0.34, Color32::from_white_alpha(30));
+}
+
+/// Soft radial glow/bloom around `center` - same "no blur primitive, so
+/// fake it with layered circles" trick as the shading helpers above, just
+/// bigger and in an arbitrary colour rather than always black/white. Paint
+/// this BEFORE whatever it's glowing around (largest, faintest ring first,
+/// so smaller/stronger rings layer on top and the glowing element itself
+/// goes on top of all of them).
+pub fn glow(painter: &egui::Painter, center: Pos2, base_radius: f32, color: Color32) {
+    let (r, g, b) = (color.r(), color.g(), color.b());
+    for (mult, alpha) in [(2.2f32, 16u8), (1.7, 30), (1.3, 55)] {
+        painter.circle_filled(center, base_radius * mult, Color32::from_rgba_unmultiplied(r, g, b, alpha));
+    }
+}
+
 /// Rotary knob: vertical drag to turn, double-click to reset.
 /// `log` uses logarithmic scaling (for frequencies).
 pub fn knob(
@@ -53,9 +93,11 @@ pub fn knob(
     // top of the device panel colours in luminance (<1.2:1 contrast in the
     // worst case) and was nearly invisible. A light metal knob against a
     // dark panel is also the more authentic hardware look.
+    circle_shadow(painter, center, radius + 1.5);
     painter.circle_filled(center, radius + 1.5, Color32::from_rgb(10, 10, 12));
     painter.circle_filled(center, radius, Color32::from_rgb(176, 179, 184));
     painter.circle_filled(center, radius * 0.55, Color32::from_rgb(132, 135, 140));
+    circle_highlight(painter, center, radius);
 
     // Position indicator: 270 degree sweep starting bottom-left. Dark mark
     // on the now-light body (a light stroke would wash out).
@@ -104,8 +146,10 @@ pub fn knob_small(
     let painter = ui.painter();
     let center = Pos2::new(rect.center().x, rect.top() + 13.0);
     let radius = 10.0;
+    circle_shadow(painter, center, radius + 1.0);
     painter.circle_filled(center, radius + 1.0, Color32::from_rgb(10, 10, 12));
     painter.circle_filled(center, radius, Color32::from_rgb(176, 179, 184));
+    circle_highlight(painter, center, radius);
     let angle = (135.0 + to_frac(*value) * 270.0).to_radians();
     let dir = vec2(angle.cos(), angle.sin());
     painter.line_segment(
@@ -177,7 +221,15 @@ pub fn fader(ui: &mut Ui, value: &mut f32, height: f32) -> Response {
     // dark-on-light fix for the groove line.
     let cap_y = rect.bottom() - 8.0 - (*value / max) * (height - 16.0);
     let cap = egui::Rect::from_center_size(Pos2::new(track_x, cap_y), vec2(26.0, 13.0));
+    // Same lit-from-upper-left shading as the knobs (see circle_shadow/
+    // circle_highlight): an offset soft shadow behind the cap, then a thin
+    // light bevel along its top edge after the fill.
+    painter.rect_filled(cap.translate(vec2(1.4, 2.0)), 2.0, Color32::from_black_alpha(45));
     painter.rect_filled(cap, 2.0, Color32::from_rgb(176, 179, 184));
+    painter.line_segment(
+        [cap.left_top() + vec2(2.0, 1.5), cap.right_top() + vec2(-2.0, 1.5)],
+        Stroke::new(1.0, Color32::from_white_alpha(70)),
+    );
     painter.line_segment(
         [
             Pos2::new(cap.left() + 3.0, cap_y),
@@ -298,25 +350,72 @@ pub fn section_label(ui: &mut Ui, text: &str, height: f32) -> Response {
 
 /// Corner screw detail.
 pub fn screw(painter: &egui::Painter, pos: Pos2) {
+    circle_shadow(painter, pos, 4.5);
     painter.circle_filled(pos, 4.5, Color32::from_rgb(14, 14, 16));
     painter.circle_filled(pos, 3.5, Color32::from_rgb(70, 72, 76));
+    circle_highlight(painter, pos, 3.5);
     painter.line_segment(
         [pos + vec2(-2.4, -1.2), pos + vec2(2.4, 1.2)],
         Stroke::new(1.0, Color32::from_rgb(24, 24, 26)),
     );
 }
 
+/// The faceplate fold/unfold arrow's hit-rect for a given device rect -
+/// exposed so `rack_ui.rs` can exclude this area from the *separate*
+/// whole-device background click sense (Master Keyboard Input selection)
+/// it registers before calling `faceplate` - two independently-registered
+/// `Sense::click()` regions that overlap can BOTH report `clicked()` for
+/// the same press in egui (there's no automatic topmost-wins occlusion
+/// between raw `interact`/`allocate_rect` calls), so the overlap has to be
+/// excluded explicitly rather than relying on call order.
+pub fn fold_rect(device_rect: Rect) -> Rect {
+    Rect::from_center_size(device_rect.right_top() + vec2(-28.0, 15.0), vec2(18.0, 18.0))
+}
+
 /// Paints a device faceplate background with corner screws, the device
-/// name and an LCD-style patch-name display on the left edge. Returns the
-/// content rect (inside the margins).
+/// name and an LCD-style patch-name display on the left edge. If
+/// `fold` is `Some(collapsed)`, also paints a fold/unfold arrow near the
+/// top-right corner and returns whether it was clicked this frame - the
+/// Hardware Interface pseudo-device (no real `RackDevice` to store
+/// `collapsed` in) passes `None` to skip it. Returns (content rect inside
+/// the margins, fold arrow clicked).
 pub fn faceplate(
-    ui: &Ui,
+    ui: &mut Ui,
     rect: Rect,
     base: Color32,
     name: &str,
     patch: Option<&str>,
     patch_dirty: bool,
-) -> Rect {
+    fold: Option<bool>,
+) -> (Rect, bool) {
+    // Interaction is registered now (order doesn't matter for hit-testing),
+    // but the arrow itself is painted at the very end of this function -
+    // painting it here, before the panel background fill below, would let
+    // that opaque fill paint right over it. That's exactly what happened
+    // to an earlier version of this arrow: it was interactive (hover/click
+    // both worked - input handling doesn't care about paint order) but
+    // completely invisible, painted over by `rect_filled(rect, ..., base)`.
+    let mut fold_clicked = false;
+    let mut fold_hovered = false;
+    if let Some(collapsed) = fold {
+        // `interact` (not `allocate_rect`) - this rect is tiny compared to
+        // the device's full faceplate, and `allocate_rect` advances the
+        // *outer* rack ui's layout cursor to sit right after whatever rect
+        // it's given. That silently corrupted every device's stacking
+        // position below this one (each device's Y became "previous
+        // device's fold arrow bottom", not "previous device's actual
+        // height") - the real cause of a whole session of "panels overlap"
+        // reports that survived multiple unrelated fix attempts elsewhere.
+        // `interact` only registers a hit-test region, no cursor side effect.
+        let id = egui::Id::new("fold_arrow").with((rect.min.x as i32, rect.min.y as i32));
+        let response = ui.interact(fold_rect(rect), id, Sense::click());
+        fold_clicked = response.clicked();
+        fold_hovered = response.hovered();
+        if fold_hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        response.on_hover_text(if collapsed { "Unfold" } else { "Fold to a strip" });
+    }
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, base);
     // Subtle bevel.
@@ -376,10 +475,29 @@ pub fn faceplate(
             theme::LCD_TEXT,
         );
     }
-    Rect::from_min_max(
+    // Fold/unfold arrow, painted last so it sits on top of the panel fill
+    // above (see the comment where its interaction was registered). Hand-
+    // painted triangle, not a Unicode glyph: egui's bundled Proportional
+    // font (Ubuntu-Light -> NotoEmoji-Regular -> emoji-icon-font) has no
+    // glyph for ▾/▸ or any character in that Unicode block - text using
+    // them silently renders as nothing. Also more consistent with this
+    // codebase's everything-is-vector-art convention (screws, knobs, jacks
+    // are all painted, not font icons).
+    if let Some(collapsed) = fold {
+        let c = fold_rect(rect).center();
+        let points = if collapsed {
+            vec![c + vec2(-3.5, -5.0), c + vec2(-3.5, 5.0), c + vec2(4.5, 0.0)] // pointing right: unfold
+        } else {
+            vec![c + vec2(-5.0, -3.5), c + vec2(5.0, -3.5), c + vec2(0.0, 4.5)] // pointing down: fold
+        };
+        let color = if fold_hovered { theme::TEXT } else { theme::TEXT_DIM };
+        painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    }
+    let content = Rect::from_min_max(
         rect.left_top() + vec2(160.0, 6.0),
         rect.right_bottom() - vec2(18.0, 6.0),
-    )
+    );
+    (content, fold_clicked)
 }
 
 /// Rear-panel jack. Returns the response and paints label under it.

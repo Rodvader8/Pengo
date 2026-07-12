@@ -23,69 +23,6 @@ pub struct ExportSpec<'a> {
     pub end_beats: f64,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::devices::DeviceKind;
-    use crate::song::{Clip, Note, Track};
-
-    #[test]
-    fn export_renders_audible_wav() {
-        let mut rack = Rack::new();
-        let synth = rack.add_device(DeviceKind::Synth);
-        let mut song = Song::default();
-        song.tracks.push(Track {
-            device: synth,
-            clips: vec![Clip {
-                start: 0.0,
-                length: 4.0,
-                notes: vec![Note {
-                    key: 60,
-                    start: 0.0,
-                    length: 2.0,
-                    velocity: 1.0,
-                }],
-            }],
-            snap: crate::song::default_snap(),
-        });
-
-        let path = std::env::temp_dir().join("pengo_export_test.wav");
-        let spec = ExportSpec {
-            rack: &rack,
-            song: &song,
-            mixer: &MixerState::default(),
-            tempo_bpm: 120.0,
-            sample_rate: 44100.0,
-            end_beats: 4.0,
-        };
-        let files =
-            render_wav(&spec, &mut SampleCache::default(), &path, true).expect("render");
-        // Mix + one stem (the synth on channel 1).
-        assert_eq!(files.len(), 2, "expected mix + 1 stem, got {files:?}");
-
-        for file in &files {
-            let mut reader = hound::WavReader::open(file).expect("open wav");
-            let spec_read = reader.spec();
-            assert_eq!(spec_read.channels, 2);
-            assert_eq!(spec_read.sample_rate, 44100);
-            let peak = reader
-                .samples::<i16>()
-                .map(|s| s.unwrap().unsigned_abs())
-                .max()
-                .unwrap_or(0);
-            // 2 s note at full velocity: clearly audible in mix and stem.
-            assert!(
-                peak > 2000,
-                "{} nearly silent (peak {peak})",
-                file.display()
-            );
-        }
-        for file in files {
-            std::fs::remove_file(file).ok();
-        }
-    }
-}
-
 /// Name for a stem file: "CH3 Poly Synth 2".
 fn stem_label(rack: &Rack, channel: usize) -> Option<String> {
     let to = crate::graph::InPort {
@@ -237,4 +174,68 @@ pub fn render_wav(
         stem.finalize().map_err(|e| e.to_string())?;
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::DeviceKind;
+    use crate::song::{Clip, Note, Track};
+
+    #[test]
+    fn export_renders_audible_wav() {
+        let mut rack = Rack::new();
+        let synth = rack.add_device(DeviceKind::Synth);
+        let mut song = Song::default();
+        song.tracks.push(Track {
+            device: synth,
+            clips: vec![Clip {
+                start: 0.0,
+                length: 4.0,
+                notes: vec![Note {
+                    key: 60,
+                    start: 0.0,
+                    length: 2.0,
+                    velocity: 1.0,
+                }],
+            }],
+            snap: crate::song::default_snap(),
+            via_cv: false,
+        });
+
+        let path = std::env::temp_dir().join("pengo_export_test.wav");
+        let spec = ExportSpec {
+            rack: &rack,
+            song: &song,
+            mixer: &MixerState::default(),
+            tempo_bpm: 120.0,
+            sample_rate: 44100.0,
+            end_beats: 4.0,
+        };
+        let files =
+            render_wav(&spec, &mut SampleCache::default(), &path, true).expect("render");
+        // Mix + one stem (the synth on channel 1).
+        assert_eq!(files.len(), 2, "expected mix + 1 stem, got {files:?}");
+
+        for file in &files {
+            let mut reader = hound::WavReader::open(file).expect("open wav");
+            let spec_read = reader.spec();
+            assert_eq!(spec_read.channels, 2);
+            assert_eq!(spec_read.sample_rate, 44100);
+            let peak = reader
+                .samples::<i16>()
+                .map(|s| s.unwrap().unsigned_abs())
+                .max()
+                .unwrap_or(0);
+            // 2 s note at full velocity: clearly audible in mix and stem.
+            assert!(
+                peak > 2000,
+                "{} nearly silent (peak {peak})",
+                file.display()
+            );
+        }
+        for file in files {
+            std::fs::remove_file(file).ok();
+        }
+    }
 }

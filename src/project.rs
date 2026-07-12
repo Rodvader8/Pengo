@@ -259,6 +259,80 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    /// Every .orpt in the shipped Poly Synth starter bank must actually
+    /// load and apply cleanly - same verification standard as the Rhodes
+    /// Multi Sampler patches (see the map-samples skill): don't just trust
+    /// hand-written/generated JSON, load it through the real loader.
+    #[test]
+    fn poly_synth_starter_bank_all_load_and_apply() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("presets/poly_synth");
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("reading {dir:?}: {e}"))
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "orpt"))
+            .collect();
+        assert!(!entries.is_empty(), "expected .orpt files in {dir:?}");
+
+        for entry in entries {
+            let path = entry.path();
+            let patch = load_patch(&path)
+                .unwrap_or_else(|e| panic!("{path:?} failed to load: {e}"));
+            assert_eq!(
+                patch.kind,
+                DeviceKind::Synth,
+                "{path:?} has kind {:?}, expected Synth",
+                patch.kind
+            );
+            let mut rack = Rack::new();
+            let synth = rack.add_device(DeviceKind::Synth);
+            let device = rack.devices.iter_mut().find(|d| d.id == synth).unwrap();
+            apply_patch(device, patch)
+                .unwrap_or_else(|e| panic!("{path:?} failed to apply: {e}"));
+            assert_eq!(
+                device.params.len(),
+                crate::devices::default_params(DeviceKind::Synth).len(),
+                "{path:?} didn't pad/land at the full current param count"
+            );
+        }
+    }
+
+    /// Beyond "the JSON parses": every patch must actually produce clean,
+    /// audible sound when played, not silence or a NaN/Inf blowup from a
+    /// bad param combination (e.g. resonance driving the filter unstable).
+    #[test]
+    fn poly_synth_starter_bank_all_sound_when_played() {
+        use crate::graph::ProcessCtx;
+        use crate::sample::SampleCache;
+
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("presets/poly_synth");
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "orpt"))
+            .collect();
+
+        let ctx = ProcessCtx { sample_rate: 44100.0, tempo_bpm: 120.0, playing: true, start_beats: 0.0 };
+        for entry in entries {
+            let path = entry.path();
+            let patch = load_patch(&path).unwrap();
+            let mut cache = SampleCache::default();
+            let mut dsp = crate::devices::make_dsp(DeviceKind::Synth, &patch.params, &[], &mut cache, 44100.0);
+            dsp.note_on(60, 1.0);
+            let frames = 4096;
+            let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+            dsp.process(&[], &mut outputs, frames, &ctx);
+            let tail = &outputs[0][frames / 2..];
+            assert!(
+                tail.iter().all(|s| s.is_finite()),
+                "{path:?} produced a non-finite sample (NaN/Inf) - likely an unstable filter/param combination"
+            );
+            assert!(
+                tail.iter().any(|&s| s.abs() > 1e-4),
+                "{path:?} produced no audible sound for note 60 held over {frames} frames"
+            );
+        }
+    }
+
     #[test]
     fn round_trip() {
         let mut rack = Rack::new();
@@ -278,6 +352,7 @@ mod tests {
                 }],
             }],
             snap: 0.5, // non-default: must survive the round trip
+            via_cv: true, // non-default: must survive the round trip
         });
 
         let path = std::env::temp_dir().join("pengo_round_trip.orsn");
@@ -309,6 +384,7 @@ mod tests {
         assert_eq!(loaded.song.tracks.len(), 1);
         assert_eq!(loaded.song.tracks[0].clips[0].notes[0].key, 60);
         assert_eq!(loaded.song.tracks[0].snap, 0.5);
+        assert!(loaded.song.tracks[0].via_cv);
         assert_eq!(loaded.tempo_bpm, 128.0);
         assert_eq!((loaded.time_sig_num, loaded.time_sig_denom), (7, 8));
         assert!(!loaded.click_enabled);

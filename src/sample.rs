@@ -65,52 +65,6 @@ impl SampleCache {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Minimal 16-bit PCM WAV writer for the test.
-    fn write_wav(path: &Path, samples: &[i16], sample_rate: u32) {
-        let data_len = (samples.len() * 2) as u32;
-        let mut bytes = Vec::new();
-        bytes.extend(b"RIFF");
-        bytes.extend((36 + data_len).to_le_bytes());
-        bytes.extend(b"WAVEfmt ");
-        bytes.extend(16u32.to_le_bytes());
-        bytes.extend(1u16.to_le_bytes()); // PCM
-        bytes.extend(1u16.to_le_bytes()); // mono
-        bytes.extend(sample_rate.to_le_bytes());
-        bytes.extend((sample_rate * 2).to_le_bytes());
-        bytes.extend(2u16.to_le_bytes());
-        bytes.extend(16u16.to_le_bytes());
-        bytes.extend(b"data");
-        bytes.extend(data_len.to_le_bytes());
-        for s in samples {
-            bytes.extend(s.to_le_bytes());
-        }
-        std::fs::write(path, bytes).unwrap();
-    }
-
-    #[test]
-    fn decode_wav() {
-        let path = std::env::temp_dir().join("pengo_decode_test.wav");
-        // 1000 samples of a ramp at 22050 Hz.
-        let samples: Vec<i16> = (0..1000).map(|i| (i * 30) as i16).collect();
-        write_wav(&path, &samples, 22050);
-
-        let data = load_sample(&path).unwrap();
-        std::fs::remove_file(&path).ok();
-        assert_eq!(data.sample_rate, 22050.0);
-        assert_eq!(data.channels.len(), 1);
-        assert_eq!(data.frames(), 1000);
-        // Value check: sample 100 = 3000/32768.
-        assert!((data.channels[0][100] - 3000.0 / 32768.0).abs() < 1e-3);
-        // Interpolation midpoint between samples 10 (300) and 11 (330).
-        let mid = data.interp(0, 10.5);
-        assert!((mid - 315.0 / 32768.0).abs() < 1e-3);
-    }
-}
-
 fn load_sample(path: &Path) -> Result<SampleData, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -182,4 +136,50 @@ fn load_sample(path: &Path) -> Result<SampleData, String> {
         sample_rate,
         channels,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Minimal 16-bit PCM WAV writer for the test.
+    fn write_wav(path: &Path, samples: &[i16], sample_rate: u32) {
+        let data_len = (samples.len() * 2) as u32;
+        let mut bytes = Vec::new();
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + data_len).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16u32.to_le_bytes());
+        bytes.extend(1u16.to_le_bytes()); // PCM
+        bytes.extend(1u16.to_le_bytes()); // mono
+        bytes.extend(sample_rate.to_le_bytes());
+        bytes.extend((sample_rate * 2).to_le_bytes());
+        bytes.extend(2u16.to_le_bytes());
+        bytes.extend(16u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(data_len.to_le_bytes());
+        for s in samples {
+            bytes.extend(s.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn decode_wav() {
+        let path = std::env::temp_dir().join("pengo_decode_test.wav");
+        // 1000 samples of a ramp at 22050 Hz.
+        let samples: Vec<i16> = (0..1000).map(|i| (i * 30) as i16).collect();
+        write_wav(&path, &samples, 22050);
+
+        let data = load_sample(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(data.sample_rate, 22050.0);
+        assert_eq!(data.channels.len(), 1);
+        assert_eq!(data.frames(), 1000);
+        // Value check: sample 100 = 3000/32768.
+        assert!((data.channels[0][100] - 3000.0 / 32768.0).abs() < 1e-3);
+        // Interpolation midpoint between samples 10 (300) and 11 (330).
+        let mid = data.interp(0, 10.5);
+        assert!((mid - 315.0 / 32768.0).abs() < 1e-3);
+    }
 }

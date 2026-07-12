@@ -1,4 +1,4 @@
-use super::{Adsr, EnvStage, Smoothed, Svf, sample_slot_button};
+use super::{Adsr, EnvStage, PortKind, PortSpec, Smoothed, Svf, cv_to_note, sample_slot_button};
 use crate::graph::{DeviceDsp, ProcessCtx};
 use crate::sample::{SampleCache, SampleData};
 use crate::widgets;
@@ -25,6 +25,13 @@ pub const ZONES: usize = 16;
 pub const SLOTS: usize = ZONES * 3;
 const GLOBAL: usize = ZONES * 6;
 const VOICES: usize = 16;
+
+// Rear panel: SEQ CV + SEQ GATE (see synth.rs's header comment for the full
+// explanation of this mechanism - same pattern, block-quantized edges).
+pub const INPUTS: [PortSpec; 2] = [
+    PortSpec { name: "SEQ CV", kind: PortKind::Cv },
+    PortSpec { name: "SEQ GATE", kind: PortKind::Cv },
+];
 
 /// Sample-slot index of a zone's round-robin alternate (alt 0 = primary).
 fn zone_slot(zone: usize, alt: usize) -> usize {
@@ -175,6 +182,8 @@ pub struct Dsp {
     counter: u64,
     rr: [usize; ZONES],
     level: Smoothed,
+    seq_gate_on: bool,
+    seq_gate_note: u8,
 }
 
 impl Dsp {
@@ -186,6 +195,8 @@ impl Dsp {
             counter: 0,
             rr: [0; ZONES],
             level: Smoothed::new(params[GLOBAL + 6]),
+            seq_gate_on: false,
+            seq_gate_note: 0,
         }
     }
 
@@ -262,11 +273,25 @@ impl DeviceDsp for Dsp {
 
     fn process(
         &mut self,
-        _inputs: &[Vec<f32>],
+        inputs: &[Vec<f32>],
         outputs: &mut [Vec<f32>],
         frames: usize,
         ctx: &ProcessCtx,
     ) {
+        if inputs.len() >= 2 {
+            for (&cv, &gate) in inputs[0][..frames].iter().zip(inputs[1][..frames].iter()) {
+                let gate_on = gate >= 0.5;
+                if gate_on && !self.seq_gate_on {
+                    let note = cv_to_note(cv);
+                    self.seq_gate_note = note;
+                    self.note_on(note, gate.clamp(0.0, 1.0));
+                } else if !gate_on && self.seq_gate_on {
+                    self.note_off(self.seq_gate_note);
+                }
+                self.seq_gate_on = gate_on;
+            }
+        }
+
         let sr = ctx.sample_rate;
         let cutoff = self.params[GLOBAL];
         let res = self.params[GLOBAL + 1];
@@ -358,5 +383,26 @@ mod tests {
             assert!(last_two.iter().any(|v| v.zone == 0 && v.slot == expected));
             assert!(last_two.iter().any(|v| v.zone == 1 && v.slot == zone_slot(1, 0)));
         }
+    }
+
+    #[test]
+    fn a_seq_gate_rising_edge_triggers_a_voice_at_the_cv_pitch() {
+        let mut slots: [Option<Arc<SampleData>>; SLOTS] = std::array::from_fn(|_| None);
+        slots[zone_slot(0, 0)] = tone(0.1);
+        let mut dsp = Dsp::new(&default_params(), slots);
+        let frames = 64;
+        let mut inputs = vec![vec![0.5f32; frames], vec![0.0f32; frames]];
+        for i in 32..frames {
+            inputs[1][i] = 1.0; // gate rises partway through the block and stays high
+        }
+        let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        dsp.process(&inputs, &mut outputs, frames, &ProcessCtx {
+            sample_rate: 44100.0,
+            tempo_bpm: 120.0,
+            playing: true,
+            start_beats: 0.0,
+        });
+        let v = dsp.voices.iter().find(|v| v.gate).expect("gate rising edge should trigger a voice");
+        assert_eq!(v.note, cv_to_note(0.5));
     }
 }

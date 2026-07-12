@@ -1,3 +1,4 @@
+use crate::devices::{self, DeviceKind};
 use crate::export::{self, ExportSpec};
 use crate::mixer_ui::MixerState;
 use crate::project::{self, Project, ProjectRef};
@@ -20,9 +21,29 @@ pub enum FileAction {
     New,
     Export,
     ExportStems,
+    ExportMidiSong,
+    ExportMidiTrack,
+    ImportMidi,
     Copy,
     Paste,
     Duplicate,
+}
+
+/// Per-track choice in the MIDI import dialog: which device kind to create
+/// for this track's notes, and (optionally) a patch to load onto it.
+struct MidiImportAssignment {
+    kind: DeviceKind,
+    skip: bool,
+    patch: Option<PathBuf>,
+}
+
+/// State for the "assign a device + optional patch per track before
+/// importing" dialog (see `PengoApp::import_midi`/`show_midi_import_dialog`).
+struct MidiImportDialog {
+    imported: crate::midi_import::ImportedMidi,
+    assignments: Vec<MidiImportAssignment>,
+    apply_tempo: bool,
+    apply_time_sig: bool,
 }
 
 pub struct PengoApp {
@@ -43,6 +64,9 @@ pub struct PengoApp {
     prev_playing: bool,
     project_path: Option<PathBuf>,
     sample_cache: SampleCache,
+    /// Open while the user is assigning devices/patches to a MIDI file's
+    /// tracks before import (`FileAction::ImportMidi`); `None` otherwise.
+    midi_import: Option<MidiImportDialog>,
     /// Keeps the cpal stream alive for the app's lifetime.
     _engine: Option<engine::Engine>,
 }
@@ -72,6 +96,7 @@ impl PengoApp {
             prev_playing: false,
             project_path: None,
             sample_cache: SampleCache::default(),
+            midi_import: None,
             _engine: engine,
         }
     }
@@ -206,6 +231,236 @@ impl PengoApp {
         }
     }
 
+    /// Exports the piano-roll note data (not audio) as a Standard MIDI
+    /// File - every track with notes, one MIDI track each.
+    fn export_midi_song(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("MIDI", &["mid", "midi"])
+            .set_file_name("pengo-song.mid")
+            .save_file()
+        else {
+            return;
+        };
+        match crate::midi_export::export_song(
+            &self.rack,
+            &self.song,
+            self.transport.tempo_bpm,
+            self.transport.time_sig,
+            &path,
+        ) {
+            Ok(()) => crate::widgets::info_box("Export complete", &path.display().to_string()),
+            Err(err) => crate::widgets::error_box("MIDI export failed", &err),
+        }
+    }
+
+    /// Exports the track holding Master Keyboard Input (click a faceplate
+    /// to select) as a MIDI file. That selection already identifies one
+    /// track 1:1 since every playable device gets exactly one.
+    fn export_midi_track(&mut self) {
+        let Some(device) = self.rack_ui.selected else {
+            crate::widgets::error_box(
+                "MIDI export failed",
+                "Click a device's faceplate first to select the track to export.",
+            );
+            return;
+        };
+        let Some(track) = self.song.tracks.iter().find(|t| t.device == device) else {
+            return;
+        };
+        let name = self
+            .rack
+            .device(device)
+            .map(|d| crate::devices::name(d.kind))
+            .unwrap_or("track");
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("MIDI", &["mid", "midi"])
+            .set_file_name(format!("pengo - {name}.mid"))
+            .save_file()
+        else {
+            return;
+        };
+        match crate::midi_export::export_track(
+            &self.rack,
+            track,
+            self.transport.tempo_bpm,
+            self.transport.time_sig,
+            &path,
+        ) {
+            Ok(()) => crate::widgets::info_box("Export complete", &path.display().to_string()),
+            Err(err) => crate::widgets::error_box("MIDI export failed", &err),
+        }
+    }
+
+    /// Picks a .mid file and opens the per-track assignment dialog on
+    /// success - nothing is added to the rack/song until the user confirms
+    /// there (see `show_midi_import_dialog`).
+    fn import_midi(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("MIDI", &["mid", "midi"])
+            .pick_file()
+        else {
+            return;
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(err) => {
+                crate::widgets::error_box("MIDI import failed", &err.to_string());
+                return;
+            }
+        };
+        match crate::midi_import::parse(&bytes) {
+            Ok(imported) => {
+                let assignments = imported
+                    .tracks
+                    .iter()
+                    .map(|_| MidiImportAssignment {
+                        kind: DeviceKind::Synth,
+                        skip: false,
+                        patch: None,
+                    })
+                    .collect();
+                self.midi_import = Some(MidiImportDialog {
+                    apply_tempo: imported.tempo_bpm.is_some(),
+                    apply_time_sig: imported.time_sig.is_some(),
+                    imported,
+                    assignments,
+                });
+            }
+            Err(err) => crate::widgets::error_box("MIDI import failed", &err),
+        }
+    }
+
+    /// Renders the MIDI import dialog if one is open, and performs the
+    /// actual rack/song mutation when the user confirms: one new device
+    /// (+ optional patch) per non-skipped track, each becoming a track
+    /// with one clip holding that track's notes.
+    fn show_midi_import_dialog(&mut self, ctx: &Context) {
+        let Some(dialog) = &mut self.midi_import else {
+            return;
+        };
+        let mut close = false;
+        let mut confirmed = false;
+        egui::Window::new("Import MIDI - assign devices")
+            .collapsible(false)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "{} track(s) with notes. Pick a device for each (or Skip), optionally load a patch, then Import.",
+                    dialog.imported.tracks.len()
+                ));
+                if let Some(bpm) = dialog.imported.tempo_bpm {
+                    ui.checkbox(&mut dialog.apply_tempo, format!("Apply file tempo ({bpm:.1} BPM)"));
+                }
+                if let Some((num, den)) = dialog.imported.time_sig {
+                    ui.checkbox(&mut dialog.apply_time_sig, format!("Apply file time signature ({num}/{den})"));
+                }
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for (i, (track, assignment)) in dialog.imported.tracks.iter().zip(dialog.assignments.iter_mut()).enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut assignment.skip, "Skip");
+                            ui.add_sized(
+                                [140.0, 18.0],
+                                egui::Label::new(format!("{} ({} notes)", track.name, track.notes.len())),
+                            );
+                            ui.add_enabled_ui(!assignment.skip, |ui| {
+                                egui::ComboBox::from_id_salt(("midi_import_kind", i))
+                                    .selected_text(devices::name(assignment.kind))
+                                    .show_ui(ui, |ui| {
+                                        for &kind in devices::ALL_KINDS.iter().filter(|&&k| devices::playable(k)) {
+                                            ui.selectable_value(&mut assignment.kind, kind, devices::name(kind));
+                                        }
+                                    });
+                                let patch_label = assignment
+                                    .patch
+                                    .as_ref()
+                                    .and_then(|p| p.file_stem())
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "Load Patch...".into());
+                                if ui.button(patch_label).clicked()
+                                    && let Some(path) = rfd::FileDialog::new()
+                                        .add_filter("Pengo patch", &[project::PATCH_EXTENSION])
+                                        .pick_file()
+                                {
+                                    match project::load_patch(&path) {
+                                        Ok(patch) if patch.kind == assignment.kind => {
+                                            assignment.patch = Some(path);
+                                        }
+                                        Ok(patch) => crate::widgets::error_box(
+                                            "Patch not applied",
+                                            &format!(
+                                                "This patch is for {:?}, but the track is assigned to {:?}.",
+                                                patch.kind, assignment.kind
+                                            ),
+                                        ),
+                                        Err(err) => crate::widgets::error_box("Patch load failed", &err),
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Import").clicked() {
+                        confirmed = true;
+                        close = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if confirmed {
+            self.apply_midi_import();
+        }
+        if close {
+            self.midi_import = None;
+        }
+    }
+
+    fn apply_midi_import(&mut self) {
+        let Some(dialog) = self.midi_import.take() else {
+            return;
+        };
+        if dialog.apply_tempo && let Some(bpm) = dialog.imported.tempo_bpm {
+            self.transport.tempo_bpm = bpm;
+        }
+        if dialog.apply_time_sig && let Some(sig) = dialog.imported.time_sig {
+            self.transport.time_sig = sig;
+        }
+        for (track, assignment) in dialog.imported.tracks.into_iter().zip(dialog.assignments) {
+            if assignment.skip {
+                continue;
+            }
+            let device = self.rack.add_device(assignment.kind);
+            if let Some(patch_path) = &assignment.patch {
+                match project::load_patch(patch_path) {
+                    Ok(patch) => {
+                        if let Some(d) = self.rack.devices.iter_mut().find(|d| d.id == device)
+                            && let Err(err) = project::apply_patch(d, patch)
+                        {
+                            crate::widgets::error_box("Patch not applied", &err);
+                        }
+                    }
+                    Err(err) => crate::widgets::error_box("Patch load failed", &err),
+                }
+            }
+            // `sync_tracks` (called every frame) would create this track
+            // anyway, but doing it now lets the clip be attached
+            // immediately instead of waiting a frame for an empty one.
+            self.song.sync_tracks(&self.rack);
+            if let Some(t) = self.song.track_mut(device) {
+                t.clips.push(Clip {
+                    start: 0.0,
+                    length: track.length_beats,
+                    notes: track.notes,
+                });
+            }
+        }
+        self.recompile_and_push();
+    }
+
     fn new_project(&mut self, ctx: &Context) {
         self.rack = Rack::new();
         self.song = Song::default();
@@ -224,6 +479,9 @@ impl PengoApp {
             FileAction::New => self.new_project(ctx),
             FileAction::Export => self.export_wav(false),
             FileAction::ExportStems => self.export_wav(true),
+            FileAction::ExportMidiSong => self.export_midi_song(),
+            FileAction::ExportMidiTrack => self.export_midi_track(),
+            FileAction::ImportMidi => self.import_midi(),
             FileAction::Copy => self.seq_ui.copy_selected(&self.song),
             FileAction::Paste => {
                 // Note paste (into the open clip) wins when notes were
@@ -260,6 +518,15 @@ impl PengoApp {
         self.rec_active.clear();
         self.rec_done.clear();
         self.rec_device = None;
+        self.recompile_and_push();
+    }
+
+    /// Recompiles the graph (topology/device content changed) and pushes
+    /// both it and the song to the engine - the shared tail of any
+    /// operation that adds/changes devices or tracks, without resetting
+    /// session state (selection, open clip, in-progress recording) the
+    /// way `after_project_change` does for a full new/opened project.
+    fn recompile_and_push(&mut self) {
         let Some(sr) = self.transport.engine_mut().map(|e| e.sample_rate) else {
             return;
         };
@@ -333,6 +600,7 @@ impl eframe::App for PengoApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_keys(&ctx);
+        self.show_midi_import_dialog(&ctx);
 
         self.transport.sync_from_engine();
         if let Some(engine) = self.transport.engine_mut() {
@@ -578,6 +846,16 @@ impl PengoApp {
                     } else {
                         FileAction::Export
                     });
+                }
+                if i.key_pressed(Key::M) {
+                    file_action = Some(if i.modifiers.shift {
+                        FileAction::ExportMidiTrack
+                    } else {
+                        FileAction::ExportMidiSong
+                    });
+                }
+                if i.key_pressed(Key::I) {
+                    file_action = Some(FileAction::ImportMidi);
                 }
             }
         });

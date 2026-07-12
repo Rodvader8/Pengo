@@ -1,4 +1,4 @@
-use super::{Smoothed, sample_slot_button};
+use super::{PortKind, PortSpec, Smoothed, cv_to_note, sample_slot_button};
 use crate::graph::{DeviceDsp, ProcessCtx};
 use crate::sample::{SampleCache, SampleData};
 use crate::widgets;
@@ -28,6 +28,15 @@ pub const CHANNELS: usize = 8;
 pub const STEPS: usize = 32;
 /// 3 round-robin samples per channel (primary + 2 alternates).
 pub const SLOTS: usize = CHANNELS * 3;
+
+// Rear panel: SEQ CV + SEQ GATE (see synth.rs's header comment). A GATE
+// falling edge calls note_off, which is a no-op here (one-shots, no
+// override) - kept for consistency with every other instrument's wiring
+// rather than special-cased away.
+pub const INPUTS: [PortSpec; 2] = [
+    PortSpec { name: "SEQ CV", kind: PortKind::Cv },
+    PortSpec { name: "SEQ GATE", kind: PortKind::Cv },
+];
 const CTRL_BASE: usize = CHANNELS * STEPS;
 const P_RES: usize = CTRL_BASE + CHANNELS * 4;
 const P_LEN: usize = P_RES + 1;
@@ -89,60 +98,69 @@ pub fn front_ui(
         });
         widgets::divider_h(ui, ui.available_width());
         let pattern_len = params[P_LEN].round().clamp(1.0, STEPS as f32) as usize;
-        for ch in 0..CHANNELS {
-            ui.horizontal(|ui| {
-                samples_changed |= sample_slot_button(ui, &mut samples[channel_slot(ch, 0)], cache, 70.0);
-                for alt in 1..3 {
-                    samples_changed |=
-                        sample_slot_button(ui, &mut samples[channel_slot(ch, alt)], cache, 34.0);
-                }
-                for step in 0..STEPS {
-                    let idx = ch * STEPS + step;
-                    let on = params[idx] >= 0.5;
-                    let accent_group = (step / 4) % 2 == 0;
-                    // Same fix as Drum Machine: the old dark fills measured
-                    // ~1.2:1 contrast against this panel colour (invisible).
-                    let mut fill = match (on, accent_group) {
-                        (true, _) => crate::theme::ACCENT,
-                        (false, true) => egui::Color32::from_rgb(172, 172, 176),
-                        (false, false) => egui::Color32::from_rgb(148, 148, 148),
-                    };
-                    // Steps beyond the pattern length don't play - dim them.
-                    if step >= pattern_len {
-                        fill = fill.linear_multiply(0.35);
-                    }
-                    let response = ui.add(
-                        egui::Button::new("")
-                            .fill(fill)
-                            .min_size(egui::vec2(15.0, 18.0)),
-                    );
-                    if response.clicked() {
-                        params[idx] = if on { 0.0 } else { 1.0 };
-                        changes.push((idx, params[idx]));
-                    }
-                }
-                ui.add_space(4.0);
-                let base = CTRL_BASE + ch * 4;
-                if widgets::knob_small(ui, &mut params[base], 0.0..=1.0, 0.8, "LVL").changed() {
-                    changes.push((base, params[base]));
-                }
-                if widgets::knob_small(ui, &mut params[base + 1], -12.0..=12.0, 0.0, "PIT")
-                    .changed()
-                {
-                    changes.push((base + 1, params[base + 1]));
-                }
-                if widgets::knob_small(ui, &mut params[base + 2], 0.02..=2.0, 2.0, "DEC")
-                    .changed()
-                {
-                    changes.push((base + 2, params[base + 2]));
-                }
-                let mut choke = params[base + 3] >= 0.5;
-                if widgets::toggle_button(ui, &mut choke, "CHK").changed() {
-                    params[base + 3] = if choke { 1.0 } else { 0.0 };
-                    changes.push((base + 3, params[base + 3]));
+        // Scrolls internally rather than risking an overflow past the
+        // faceplate if a row ever runs taller than height_units budgets
+        // for (happened to Dr. Octo Rex's loop list - see rack_ui.rs's
+        // device_panel for the accompanying hard clip-rect guard).
+        egui::ScrollArea::vertical()
+            .id_salt("drum_sampler_channels")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for ch in 0..CHANNELS {
+                    ui.horizontal(|ui| {
+                        samples_changed |= sample_slot_button(ui, &mut samples[channel_slot(ch, 0)], cache, 70.0);
+                        for alt in 1..3 {
+                            samples_changed |=
+                                sample_slot_button(ui, &mut samples[channel_slot(ch, alt)], cache, 34.0);
+                        }
+                        for step in 0..STEPS {
+                            let idx = ch * STEPS + step;
+                            let on = params[idx] >= 0.5;
+                            let accent_group = (step / 4) % 2 == 0;
+                            // Same fix as Drum Machine: the old dark fills measured
+                            // ~1.2:1 contrast against this panel colour (invisible).
+                            let mut fill = match (on, accent_group) {
+                                (true, _) => crate::theme::ACCENT,
+                                (false, true) => egui::Color32::from_rgb(172, 172, 176),
+                                (false, false) => egui::Color32::from_rgb(148, 148, 148),
+                            };
+                            // Steps beyond the pattern length don't play - dim them.
+                            if step >= pattern_len {
+                                fill = fill.linear_multiply(0.35);
+                            }
+                            let response = ui.add(
+                                egui::Button::new("")
+                                    .fill(fill)
+                                    .min_size(egui::vec2(15.0, 18.0)),
+                            );
+                            if response.clicked() {
+                                params[idx] = if on { 0.0 } else { 1.0 };
+                                changes.push((idx, params[idx]));
+                            }
+                        }
+                        ui.add_space(4.0);
+                        let base = CTRL_BASE + ch * 4;
+                        if widgets::knob_small(ui, &mut params[base], 0.0..=1.0, 0.8, "LVL").changed() {
+                            changes.push((base, params[base]));
+                        }
+                        if widgets::knob_small(ui, &mut params[base + 1], -12.0..=12.0, 0.0, "PIT")
+                            .changed()
+                        {
+                            changes.push((base + 1, params[base + 1]));
+                        }
+                        if widgets::knob_small(ui, &mut params[base + 2], 0.02..=2.0, 2.0, "DEC")
+                            .changed()
+                        {
+                            changes.push((base + 2, params[base + 2]));
+                        }
+                        let mut choke = params[base + 3] >= 0.5;
+                        if widgets::toggle_button(ui, &mut choke, "CHK").changed() {
+                            params[base + 3] = if choke { 1.0 } else { 0.0 };
+                            changes.push((base + 3, params[base + 3]));
+                        }
+                    });
                 }
             });
-        }
     });
     samples_changed
 }
@@ -188,6 +206,8 @@ pub struct Dsp {
     voices: [DrumVoice; CHANNELS],
     rr: [usize; CHANNELS],
     last_step: i64,
+    seq_gate_on: bool,
+    seq_gate_note: u8,
 }
 
 impl Dsp {
@@ -207,6 +227,8 @@ impl Dsp {
             voices: [DrumVoice::new(); CHANNELS],
             rr: [0; CHANNELS],
             last_step: -1,
+            seq_gate_on: false,
+            seq_gate_note: 0,
         }
     }
 
@@ -256,7 +278,7 @@ impl DeviceDsp for Dsp {
 
     fn process(
         &mut self,
-        _inputs: &[Vec<f32>],
+        inputs: &[Vec<f32>],
         outputs: &mut [Vec<f32>],
         frames: usize,
         ctx: &ProcessCtx,
@@ -265,8 +287,22 @@ impl DeviceDsp for Dsp {
         let beats_per_sample = ctx.tempo_bpm / 60.0 / sr;
         let steps_per_beat = if self.thirty_second { 8.0 } else { 4.0 };
         let (left, right) = outputs.split_at_mut(1);
+        let has_seq_input = inputs.len() >= 2;
 
         for i in 0..frames {
+            if has_seq_input {
+                let gate = inputs[1][i];
+                let gate_on = gate >= 0.5;
+                if gate_on && !self.seq_gate_on {
+                    let note = cv_to_note(inputs[0][i]);
+                    self.seq_gate_note = note;
+                    self.note_on(note, gate.clamp(0.0, 1.0));
+                } else if !gate_on && self.seq_gate_on {
+                    self.note_off(self.seq_gate_note);
+                }
+                self.seq_gate_on = gate_on;
+            }
+
             if ctx.playing {
                 let beat = ctx.start_beats + i as f64 * beats_per_sample;
                 let step = (beat * steps_per_beat).floor() as i64;
@@ -356,5 +392,25 @@ mod tests {
         let mut dsp = Dsp::new(&default_params(), slots);
         dsp.trigger_channel(0, 1.0);
         assert!(!dsp.voices[0].active);
+    }
+
+    #[test]
+    fn a_seq_gate_rising_edge_triggers_channel_0_at_note_36() {
+        let mut slots: [Option<Arc<SampleData>>; SLOTS] = std::array::from_fn(|_| None);
+        slots[channel_slot(0, 0)] = tone(0.1);
+        let mut dsp = Dsp::new(&default_params(), slots);
+        let frames = 64;
+        // cv_to_note(-0.4) == 36 == TRIGGER_NOTE_BASE == channel 0.
+        let mut inputs = vec![vec![-0.4f32; frames], vec![0.0f32; frames]];
+        inputs[1][32] = 1.0;
+        let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        dsp.process(&inputs, &mut outputs, frames, &ProcessCtx {
+            sample_rate: 44100.0,
+            tempo_bpm: 120.0,
+            playing: true,
+            start_beats: 0.0,
+        });
+        assert_eq!(cv_to_note(-0.4), 36);
+        assert!(dsp.voices[0].active, "gate rising edge should have triggered channel 0");
     }
 }
