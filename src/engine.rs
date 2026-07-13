@@ -1,4 +1,4 @@
-use crate::devices::Smoothed;
+use crate::devices::{DeviceKind, Smoothed};
 use crate::graph::{CompiledGraph, DeviceId, MAX_BLOCK, MIXER_CHANNELS, ProcessCtx};
 use crate::song::CompiledSong;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -44,6 +44,11 @@ pub enum Command {
     },
 }
 
+/// How many instances of each Line Mixer kind can have a rack-panel meter -
+/// a generous cap, not a hard device-count limit (a rack with more than this
+/// many of one Line Mixer kind just won't meter the extras).
+pub const LINE_MIXER_METER_POOL: usize = 4;
+
 pub struct Shared {
     playing: AtomicBool,
     position_bits: AtomicU64,
@@ -51,6 +56,14 @@ pub struct Shared {
     channel_peaks: [AtomicU32; MIXER_CHANNELS],
     /// Master L/R peaks after the master fader.
     master_peaks: [AtomicU32; 2],
+    /// Device id occupying each Line Mixer 6:2 meter slot (0 = empty - real
+    /// device ids start at 1, see `HARDWARE_ID`), rebuilt every callback
+    /// from the current graph, paired with `mixer6_peaks` by index.
+    mixer6_ids: [AtomicU64; LINE_MIXER_METER_POOL],
+    mixer6_peaks: [[AtomicU32; 2]; LINE_MIXER_METER_POOL],
+    /// Same, for Line Mixer 12:2 instances.
+    mixer12_ids: [AtomicU64; LINE_MIXER_METER_POOL],
+    mixer12_peaks: [[AtomicU32; 2]; LINE_MIXER_METER_POOL],
 }
 
 /// UI-side handle. Owns the command producer; reads state via atomics.
@@ -103,6 +116,32 @@ impl EngineHandle {
     pub fn master_peak(&self, side: usize) -> f32 {
         f32::from_bits(self.shared.master_peaks[side].load(Ordering::Relaxed))
     }
+
+    /// Stereo output peak of a specific Line Mixer 6:2 device, for its
+    /// faceplate meter - 0.0 if it's not currently tracked (beyond the
+    /// `LINE_MIXER_METER_POOL` cap, or not actually a Line Mixer 6:2).
+    pub fn mixer6_peak(&self, id: DeviceId, side: usize) -> f32 {
+        find_meter(&self.shared.mixer6_ids, &self.shared.mixer6_peaks, id, side)
+    }
+
+    /// Same, for Line Mixer 12:2.
+    pub fn mixer12_peak(&self, id: DeviceId, side: usize) -> f32 {
+        find_meter(&self.shared.mixer12_ids, &self.shared.mixer12_peaks, id, side)
+    }
+}
+
+fn find_meter(
+    ids: &[AtomicU64; LINE_MIXER_METER_POOL],
+    peaks: &[[AtomicU32; 2]; LINE_MIXER_METER_POOL],
+    id: DeviceId,
+    side: usize,
+) -> f32 {
+    for slot in 0..LINE_MIXER_METER_POOL {
+        if ids[slot].load(Ordering::Relaxed) == id {
+            return f32::from_bits(peaks[slot][side].load(Ordering::Relaxed));
+        }
+    }
+    0.0
 }
 
 /// Keeps the cpal stream alive. Dropping this stops audio.
@@ -132,6 +171,10 @@ pub fn start() -> Result<(Engine, EngineHandle), String> {
         position_bits: AtomicU64::new(0.0f64.to_bits()),
         channel_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
         master_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
+        mixer6_ids: std::array::from_fn(|_| AtomicU64::new(0)),
+        mixer6_peaks: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
+        mixer12_ids: std::array::from_fn(|_| AtomicU64::new(0)),
+        mixer12_peaks: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
     });
 
     let mut state = AudioState::new(
@@ -525,7 +568,21 @@ impl AudioState {
         // Device graph in blocks, then the Main Mixer sum onto the click.
         let mut channel_peaks = [0.0f32; MIXER_CHANNELS];
         let mut master_peaks = [0.0f32; 2];
+        let mut mixer6_ids = [0 as DeviceId; LINE_MIXER_METER_POOL];
+        let mut mixer6_peaks = [[0.0f32; 2]; LINE_MIXER_METER_POOL];
+        let mut mixer12_ids = [0 as DeviceId; LINE_MIXER_METER_POOL];
+        let mut mixer12_peaks = [[0.0f32; 2]; LINE_MIXER_METER_POOL];
         if let Some(graph) = &mut self.graph {
+            // Topology (hence which Line Mixer ids exist and their meter
+            // slot) is fixed for the whole callback - `self.graph` only
+            // changes between callbacks (see the swap-in loop above).
+            for (slot, id) in graph.ids_of_kind(DeviceKind::LineMixer).take(LINE_MIXER_METER_POOL).enumerate() {
+                mixer6_ids[slot] = id;
+            }
+            for (slot, id) in graph.ids_of_kind(DeviceKind::LineMixer12).take(LINE_MIXER_METER_POOL).enumerate() {
+                mixer12_ids[slot] = id;
+            }
+
             let total_frames = data.len() / channels;
             let mut offset = 0;
             while offset < total_frames {
@@ -537,6 +594,19 @@ impl AudioState {
                     start_beats: start_beats + offset as f64 * beats_per_sample,
                 };
                 graph.process(block, &ctx);
+
+                for (slot, &id) in mixer6_ids.iter().enumerate() {
+                    if id != 0 && let Some((l, r)) = graph.device_output_peak(id) {
+                        mixer6_peaks[slot][0] = mixer6_peaks[slot][0].max(l);
+                        mixer6_peaks[slot][1] = mixer6_peaks[slot][1].max(r);
+                    }
+                }
+                for (slot, &id) in mixer12_ids.iter().enumerate() {
+                    if id != 0 && let Some((l, r)) = graph.device_output_peak(id) {
+                        mixer12_peaks[slot][0] = mixer12_peaks[slot][0].max(l);
+                        mixer12_peaks[slot][1] = mixer12_peaks[slot][1].max(r);
+                    }
+                }
 
                 for i in 0..block {
                     let mut mix = [0.0f32; 2];
@@ -574,6 +644,18 @@ impl AudioState {
         }
         for (side, peak) in master_peaks.iter().enumerate() {
             self.shared.master_peaks[side].store(peak.to_bits(), Ordering::Relaxed);
+        }
+        for (n, peaks) in mixer6_peaks.iter().enumerate() {
+            self.shared.mixer6_ids[n].store(mixer6_ids[n], Ordering::Relaxed);
+            for (side, peak) in peaks.iter().enumerate() {
+                self.shared.mixer6_peaks[n][side].store(peak.to_bits(), Ordering::Relaxed);
+            }
+        }
+        for (n, peaks) in mixer12_peaks.iter().enumerate() {
+            self.shared.mixer12_ids[n].store(mixer12_ids[n], Ordering::Relaxed);
+            for (side, peak) in peaks.iter().enumerate() {
+                self.shared.mixer12_peaks[n][side].store(peak.to_bits(), Ordering::Relaxed);
+            }
         }
 
         self.shared

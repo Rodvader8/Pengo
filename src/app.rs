@@ -1,5 +1,6 @@
 use crate::devices::{self, DeviceKind};
 use crate::export::{self, ExportSpec};
+use crate::midi_input::MidiAction;
 use crate::mixer_ui::MixerState;
 use crate::project::{self, Project, ProjectRef};
 use crate::rack_ui::RackUi;
@@ -10,6 +11,7 @@ use crate::{engine, graph::DeviceId, graph::Rack, theme, transport::Transport};
 use egui::{Context, Key, Ui};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc;
 
 /// File-level actions reachable from both keyboard shortcuts and the rack
 /// toolbar's FILE menu.
@@ -27,6 +29,8 @@ pub enum FileAction {
     Copy,
     Paste,
     Duplicate,
+    Undo,
+    Redo,
 }
 
 /// Per-track choice in the MIDI import dialog: which device kind to create
@@ -69,6 +73,13 @@ pub struct PengoApp {
     midi_import: Option<MidiImportDialog>,
     /// Keeps the cpal stream alive for the app's lifetime.
     _engine: Option<engine::Engine>,
+    undo: crate::undo::UndoHistory,
+    /// Keeps the `midir` connection alive (dropping it disconnects) - `None`
+    /// when no hardware MIDI input is connected.
+    midi_conn: Option<midir::MidiInputConnection<()>>,
+    midi_rx: Option<mpsc::Receiver<crate::midi_input::MidiEvent>>,
+    /// Display name of the connected port, for the toolbar's MIDI menu.
+    midi_port_name: Option<String>,
 }
 
 impl PengoApp {
@@ -79,6 +90,20 @@ impl PengoApp {
                 eprintln!("audio engine unavailable: {err}");
                 (None, None)
             }
+        };
+        // Auto-connect to the first available hardware MIDI input, if any -
+        // mirrors cpal's own "just use the default output device" startup
+        // behaviour. A different port (or none) can be picked later from
+        // the rack toolbar's MIDI menu.
+        let (midi_conn, midi_rx, midi_port_name) = match crate::midi_input::list_ports().first() {
+            Some(port) => match crate::midi_input::connect(&port.id) {
+                Ok((conn, rx, name)) => (Some(conn), Some(rx), Some(name)),
+                Err(err) => {
+                    eprintln!("MIDI input unavailable: {err}");
+                    (None, None, None)
+                }
+            },
+            None => (None, None, None),
         };
         Self {
             show_mixer: false,
@@ -98,6 +123,51 @@ impl PengoApp {
             sample_cache: SampleCache::default(),
             midi_import: None,
             _engine: engine,
+            undo: crate::undo::UndoHistory::default(),
+            midi_conn,
+            midi_rx,
+            midi_port_name,
+        }
+    }
+
+    /// Applies a MIDI menu choice (connect to a different port, or
+    /// disconnect). Dropping `midi_conn` closes the previous connection.
+    fn run_midi_action(&mut self, action: MidiAction) {
+        match action {
+            MidiAction::Connect(port_id) => match crate::midi_input::connect(&port_id) {
+                Ok((conn, rx, name)) => {
+                    self.midi_conn = Some(conn);
+                    self.midi_rx = Some(rx);
+                    self.midi_port_name = Some(name);
+                }
+                Err(err) => crate::widgets::error_box("MIDI connect failed", &err),
+            },
+            MidiAction::Disconnect => {
+                self.midi_conn = None;
+                self.midi_rx = None;
+                self.midi_port_name = None;
+            }
+        }
+    }
+
+    /// Drains every note event that arrived on the hardware MIDI input's
+    /// background thread since the last frame and dispatches each one
+    /// through the same path QWERTY notes use (`dispatch_note`) - real
+    /// velocity included, unlike QWERTY which is fixed at 1.0.
+    fn drain_midi_input(&mut self) {
+        let Some(rx) = &self.midi_rx else {
+            return;
+        };
+        let events: Vec<_> = rx.try_iter().collect();
+        for event in events {
+            match event {
+                crate::midi_input::MidiEvent::NoteOn { note, velocity } => {
+                    self.dispatch_note(note, velocity, true)
+                }
+                crate::midi_input::MidiEvent::NoteOff { note } => {
+                    self.dispatch_note(note, 0.0, false)
+                }
+            }
         }
     }
 
@@ -508,7 +578,39 @@ impl PengoApp {
                     self.push_song();
                 }
             }
+            FileAction::Undo => {
+                let current = crate::undo::Snapshot::capture(
+                    &self.rack,
+                    &self.song,
+                    &self.transport,
+                    &self.mixer,
+                );
+                if let Some(restored) = self.undo.undo(current) {
+                    self.apply_snapshot(restored);
+                }
+            }
+            FileAction::Redo => {
+                let current = crate::undo::Snapshot::capture(
+                    &self.rack,
+                    &self.song,
+                    &self.transport,
+                    &self.mixer,
+                );
+                if let Some(restored) = self.undo.redo(current) {
+                    self.apply_snapshot(restored);
+                }
+            }
         }
+    }
+
+    /// Restores an undo/redo snapshot into the live model and pushes it to
+    /// the engine - deliberately `recompile_and_push`, not
+    /// `after_project_change`: undoing a knob tweak shouldn't also clear
+    /// device selection or an open piano-roll clip the way loading a whole
+    /// new project does.
+    fn apply_snapshot(&mut self, snapshot: crate::undo::Snapshot) {
+        snapshot.apply(&mut self.rack, &mut self.song, &mut self.transport, &mut self.mixer);
+        self.recompile_and_push();
     }
 
     /// Reset session state and push the whole model to the engine.
@@ -518,6 +620,7 @@ impl PengoApp {
         self.rec_active.clear();
         self.rec_done.clear();
         self.rec_device = None;
+        self.undo.clear();
         self.recompile_and_push();
     }
 
@@ -599,7 +702,19 @@ enum Area {
 impl eframe::App for PengoApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Capture undo state before anything this frame can mutate it -
+        // must run before `handle_keys` (Space/L mutate transport state)
+        // and before any area draws. See `maybe_resolve` at the bottom.
+        {
+            let (rack, song, transport, mixer, undo) =
+                (&self.rack, &self.song, &self.transport, &self.mixer, &mut self.undo);
+            undo.maybe_capture(&ctx, || crate::undo::Snapshot::capture(rack, song, transport, mixer));
+        }
         self.handle_keys(&ctx);
+        // Hardware MIDI input isn't gated behind `egui_wants_keyboard_input`
+        // like QWERTY/shortcuts are - it has nothing to do with UI keyboard
+        // focus, a physical keyboard should always reach the target device.
+        self.drain_midi_input();
         self.show_midi_import_dialog(&ctx);
 
         self.transport.sync_from_engine();
@@ -608,8 +723,10 @@ impl eframe::App for PengoApp {
         }
         let dt = ctx.input(|i| i.stable_dt) as f64;
         self.transport.advance_fallback(dt);
-        if self.transport.playing || self.show_mixer {
-            // Mixer meters animate even when the transport is stopped.
+        if self.transport.playing || self.show_mixer || self.midi_conn.is_some() {
+            // Mixer meters animate even when the transport is stopped;
+            // a connected MIDI input needs continuous polling too, or a
+            // played note could sit unnoticed until the next repaint.
             ctx.request_repaint();
         }
 
@@ -670,6 +787,14 @@ impl eframe::App for PengoApp {
                 });
             });
         }
+
+        // Resolve any pending undo capture now that every area has had a
+        // chance to mutate state this frame (see the top of this method).
+        {
+            let (rack, song, transport, mixer, undo) =
+                (&self.rack, &self.song, &self.transport, &self.mixer, &mut self.undo);
+            undo.maybe_resolve(&ctx, || crate::undo::Snapshot::capture(rack, song, transport, mixer));
+        }
     }
 }
 
@@ -681,7 +806,18 @@ impl PengoApp {
                 self.mixer.ui(&self.rack, engine, ui);
             }
             Area::Rack => {
-                let out = self.rack_ui.ui(&mut self.rack, &mut self.sample_cache, ui);
+                let engine = self.transport.engine_mut();
+                let out = self.rack_ui.ui(
+                    &mut self.rack,
+                    &mut self.sample_cache,
+                    engine,
+                    &self.undo,
+                    self.midi_port_name.as_deref(),
+                    ui,
+                );
+                if let Some(action) = out.midi_action {
+                    self.run_midi_action(action);
+                }
                 if let Some(action) = out.file_action {
                     let ctx = ui.ctx().clone();
                     self.run_file_action(action, &ctx);
@@ -755,6 +891,30 @@ impl PengoApp {
     }
 
     fn handle_notes(&mut self, ctx: &Context) {
+        let events = ctx.input(|i| i.events.clone());
+        for event in events {
+            if let egui::Event::Key {
+                key,
+                pressed,
+                repeat: false,
+                modifiers,
+                ..
+            } = event
+                && !(modifiers.ctrl || modifiers.command)
+                && let Some(note) = Self::note_for_key(key)
+            {
+                self.dispatch_note(note, 1.0, pressed);
+            }
+        }
+    }
+
+    /// Sends one note on/off to whichever device holds Master Keyboard
+    /// Input (a no-op if none is selected, or it isn't playable), and
+    /// records it into the open take if the transport is playing and
+    /// armed. Shared by the QWERTY passthrough (`handle_notes`, always
+    /// velocity 1.0) and hardware MIDI input (`drain_midi_input`, real
+    /// velocity).
+    fn dispatch_note(&mut self, note: u8, velocity: f32, pressed: bool) {
         let Some(selected) = self.rack_ui.selected else {
             return;
         };
@@ -765,43 +925,22 @@ impl PengoApp {
         if !playable {
             return;
         }
-        let events = ctx.input(|i| i.events.clone());
         let recording = self.transport.playing && self.transport.record_armed;
         let position = self.transport.position_beats;
-        if let Some(engine) = self.transport.engine_mut() {
-            for event in events {
-                if let egui::Event::Key {
-                    key,
-                    pressed,
-                    repeat: false,
-                    modifiers,
-                    ..
-                } = event
-                    && !(modifiers.ctrl || modifiers.command)
-                    && let Some(note) = Self::note_for_key(key)
-                {
-                    engine.send(if pressed {
-                        engine::Command::NoteOn {
-                            device: selected,
-                            note,
-                            velocity: 1.0,
-                        }
-                    } else {
-                        engine::Command::NoteOff {
-                            device: selected,
-                            note,
-                        }
-                    });
-                    if recording {
-                        self.rec_device = Some(selected);
-                        if pressed {
-                            self.rec_active.insert(note, position);
-                        } else if let Some(start) = self.rec_active.remove(&note) {
-                            self.rec_done
-                                .push((note, start, (position - start).max(0.125)));
-                        }
-                    }
-                }
+        let Some(engine) = self.transport.engine_mut() else {
+            return;
+        };
+        engine.send(if pressed {
+            engine::Command::NoteOn { device: selected, note, velocity }
+        } else {
+            engine::Command::NoteOff { device: selected, note }
+        });
+        if recording {
+            self.rec_device = Some(selected);
+            if pressed {
+                self.rec_active.insert(note, position);
+            } else if let Some(start) = self.rec_active.remove(&note) {
+                self.rec_done.push((note, start, (position - start).max(0.125)));
             }
         }
     }
@@ -856,6 +995,16 @@ impl PengoApp {
                 }
                 if i.key_pressed(Key::I) {
                     file_action = Some(FileAction::ImportMidi);
+                }
+                if i.key_pressed(Key::Z) {
+                    file_action = Some(if i.modifiers.shift {
+                        FileAction::Redo
+                    } else {
+                        FileAction::Undo
+                    });
+                }
+                if i.key_pressed(Key::Y) {
+                    file_action = Some(FileAction::Redo);
                 }
             }
         });

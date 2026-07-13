@@ -1,8 +1,17 @@
 /target
 
 # Local, machine-specific instrument patches: these reference sample
-# libraries by absolute path outside the repo, so they won't resolve on
-# another machine. Map your own samples and this folder fills back in -
-# see MANUAL.md ("Patches, drumsets and presets") for the presets/<category>/
-# convention. presets/poly_synth/ has no external references and ships.
+# libraries or plugin installs by absolute path outside the repo, so they
+# won't resolve on another machine. Map your own samples and these folders
+# fill back in - see MANUAL.md ("Patches, drumsets and presets") for the
+# presets/<device>/ convention (one dedicated folder per device kind,
+# see devices::preset_slug). Every other presets/<device>/ folder is
+# self-contained (params only, no external references) and ships - only
+# these, the devices with sample/plugin slots, are gitignored.
 /presets/pianos/
+/presets/sampler/
+/presets/multi_sampler/
+/presets/drum_sampler/
+/presets/rex/
+/presets/octo_rex/
+/presets/plugin_host/

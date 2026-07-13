@@ -30,7 +30,7 @@ pub static HW_INPUT_SPECS: [devices::PortSpec; HW_INPUTS] = {
     ]
 };
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RackDevice {
     pub id: DeviceId,
     pub kind: DeviceKind,
@@ -73,13 +73,13 @@ pub struct InPort {
     pub port: usize,
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Connection {
     pub from: OutPort,
     pub to: InPort,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rack {
     pub devices: Vec<RackDevice>,
     pub connections: Vec<Connection>,
@@ -319,6 +319,7 @@ impl Rack {
                 out_scratch: vec![vec![0.0; MAX_BLOCK]; out_specs.len()],
                 out_arena,
                 seq_override: None,
+                output_peak: (0.0, 0.0),
             });
         }
 
@@ -389,6 +390,11 @@ pub struct CompiledNode {
     /// jack. Set via `CompiledGraph::seq_note_on`/`seq_note_off`, never
     /// touched directly.
     seq_override: Option<(u8, f32)>,
+    /// Peak of this node's own output ports 0/1 over the last block
+    /// processed - only computed for kinds a rack faceplate wants to show a
+    /// meter for (currently the two Line Mixers). Read via
+    /// `CompiledGraph::nth_kind_output_peak`.
+    output_peak: (f32, f32),
 }
 
 pub struct CompiledGraph {
@@ -435,6 +441,12 @@ impl CompiledGraph {
             }
             node.dsp
                 .process(&node.in_scratch, &mut node.out_scratch, frames, ctx);
+            if matches!(node.kind, DeviceKind::LineMixer | DeviceKind::LineMixer12)
+                && node.out_scratch.len() >= 2
+            {
+                let peak = |ch: &[f32]| ch[..frames].iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                node.output_peak = (peak(&node.out_scratch[0]), peak(&node.out_scratch[1]));
+            }
             for (port, idx) in node.out_arena.iter().enumerate() {
                 self.arena[*idx][..frames].copy_from_slice(&node.out_scratch[port][..frames]);
             }
@@ -479,6 +491,21 @@ impl CompiledGraph {
     /// Ports pair up as mixer channels: port = channel*2 + side.
     pub fn master(&self, port: usize) -> Option<&[f32]> {
         self.master[port].map(|idx| self.arena[idx].as_slice())
+    }
+
+    /// Stereo output peak of a specific device from the last block
+    /// processed - `None` if it's not currently in the graph. Only
+    /// meaningful for kinds `process` actually computes it for (currently
+    /// the two Line Mixers); used for their rack-panel LED meters.
+    pub fn device_output_peak(&self, id: DeviceId) -> Option<(f32, f32)> {
+        self.nodes.iter().find(|node| node.id == id).map(|node| node.output_peak)
+    }
+
+    /// Ids of every node of `kind`, in graph (topological) order - used to
+    /// assign each Line Mixer instance a stable meter slot for the
+    /// duration of one audio callback (see `engine.rs`).
+    pub fn ids_of_kind(&self, kind: DeviceKind) -> impl Iterator<Item = DeviceId> + '_ {
+        self.nodes.iter().filter(move |node| node.kind == kind).map(|node| node.id)
     }
 }
 
@@ -554,6 +581,30 @@ mod tests {
         graph.seq_note_on(synth, 64, 1.0); // second note takes over (monophonic)
         graph.seq_note_off(synth, 60); // stale release for the first note
         assert!(render(&mut graph, 512), "the second note must still be held after a stale release of the first");
+    }
+
+    #[test]
+    fn line_mixer_output_peak_reflects_its_own_summed_audio() {
+        let mut rack = Rack::new();
+        let synth = rack.add_device(DeviceKind::Synth);
+        let mixer = rack.add_device(DeviceKind::LineMixer);
+        // Synth's stereo output -> Line Mixer channel 1 L/R.
+        assert!(rack.connect(OutPort { device: synth, port: 0 }, InPort { device: mixer, port: 0 }));
+        assert!(rack.connect(OutPort { device: synth, port: 1 }, InPort { device: mixer, port: 1 }));
+        let mut cache = SampleCache::default();
+        let mut graph = rack.compile(44100.0, &mut cache);
+
+        assert_eq!(graph.ids_of_kind(DeviceKind::LineMixer).collect::<Vec<_>>(), vec![mixer]);
+        assert_eq!(graph.device_output_peak(mixer), Some((0.0, 0.0)));
+        // Not computed for kinds other than the two Line Mixers - a synth
+        // producing plenty of audio still reads (0.0, 0.0) here.
+        assert_eq!(graph.device_output_peak(synth), Some((0.0, 0.0)));
+
+        graph.seq_note_on(synth, 60, 1.0);
+        graph.process(512, &ctx());
+        let (l, r) = graph.device_output_peak(mixer).unwrap();
+        assert!(l > 1e-4 && r > 1e-4, "expected audible mixer output, got ({l}, {r})");
+        assert_eq!(graph.device_output_peak(synth), Some((0.0, 0.0)));
     }
 
     #[test]

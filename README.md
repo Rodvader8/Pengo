@@ -33,9 +33,12 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 - **Sequencer** with tracks, drag-and-resize clips, a piano roll (grids from 1/4 down to 1/64 triplets, horizontal and vertical zoom, velocity lane, clickable audition keyboard) and live recording
 - **Sample playback** - load your own WAV / AIFF / MP3 / FLAC / OGG one-shots and instruments, including NN-XT-style key/velocity zone mapping in the Multi Sampler
 - **Patches and drumsets** - save any device's settings as a `.orpt` patch; drum devices also save sounds-only `.orkit` drumsets that swap kits without touching the pattern
+- **Preset browser** - every device kind has its own `presets/<device>/` folder with a searchable, category-grouped in-app browser, ready to use even before you've populated it
 - **VST3 hosting** - run third-party VST3 instruments as rack devices with an auto-generated parameter panel, playable from the piano roll
 - **Console mixer** - 8 channel strips with faders, pan, mute/solo and live LED metering, plus a master section
 - **Any time signature** - 3/4, 5/4, 6/8, 7/8... the metronome, bar grid and clip snapping all follow
+- **Undo/redo** (Ctrl+Z / Ctrl+Shift+Z) for every rack, sequencer and mixer edit
+- **Hardware MIDI input** - auto-connects to your MIDI keyboard, real velocity included; switch ports from the rack toolbar
 - **Project save/load** (`.orsn` JSON files) and **WAV export**
 
 ---
@@ -118,7 +121,7 @@ Press **Tab** (or the FRONT/REAR button) to flip the rack. Every device shows it
 
 | Device | Description |
 |--------|-------------|
-| **Poly Synth** | Two-oscillator subtractive synth (PolyBLEP saw/square/sine): per-oscillator octave and fine tune/detune, oscillator mix, free-running or reset oscillator phase, TPT lowpass with full ADSR filter envelope, velocity-to-filter and key tracking, amp ADSR with velocity-to-amp, POLY / MONO (retrigger) / LEGA (legato) play modes with glide, LFO to pitch and cutoff, built-in stereo chorus. Frequency/time knobs have an exponential feel. A starter preset bank lives in `presets/poly_synth/` - load via right-click → Load Patch |
+| **Poly Synth** | Two-oscillator subtractive synth (PolyBLEP saw/square/sine): per-oscillator octave and fine tune/detune, oscillator mix, free-running or reset oscillator phase, TPT lowpass with full ADSR filter envelope, velocity-to-filter and key tracking, amp ADSR with velocity-to-amp, POLY / MONO (retrigger) / LEGA (legato) play modes with glide, LFO to pitch and cutoff, built-in stereo chorus. Frequency/time knobs have an exponential feel. 38 presets ship in `presets/poly_synth/` - the original starter bank plus a 20-patch 80s pop/R&B bank (Prince/Scritti Politti/David Gamson-inspired brass, keys, bass, plucks - see MANUAL.md for the full list and playing tips). Right-click → Browse Presets... |
 | **Sampler** | NN-19-style pitched sample playback: load one audio file, set the root key, play it across the keyboard. Waveform display, ADSR, lowpass filter, 8 voices, 3 round-robin sample slots (consecutive notes cycle through loaded alternates) |
 | **Multi Sampler** | NN-XT-style zone engine: up to 16 zones, each with its own sample, key range, root key, velocity range, gain and 2 round-robin alternates (consecutive hits cycle the zone's loaded samples). A note plays every matching zone, so multisampled instruments (a piano sampled every few keys) and velocity layers (soft/hard samples on the same keys) both work, and combine. Global ADSR, filter and level. Patches store paths to your own audio files rather than embedding them, so map your own library and save a patch the same way (right-click → Save Patch) |
 | **Drum Sampler** | 8 one-shot sample channels from your own library, each with 2 round-robin alternates (consecutive hits cycle through loaded takes, NN-XT style). Per channel: level, pitch (±12 st), decay, choke group (open/closed hats cut each other). 32-step pattern sequencer with 1/16 or 1/32 resolution and adjustable pattern length (1-32 steps) for odd meters |
@@ -143,8 +146,8 @@ Every instrument above also has a rear **SEQ CV + SEQ GATE** input pair - Reason
 
 | Device | Description |
 |--------|-------------|
-| **Line Mixer 6:2** | Six stereo channels with level/pan/mute and a master - for submixing inside the rack |
-| **Line Mixer 12:2** | Line Mixer 6:2's bigger sibling - twelve channels, level as a sliding fader (Reason's own mixer convention) instead of a knob, same pan/mute/master |
+| **Line Mixer 6:2** | Six stereo channels with level/pan/mute and a master - for submixing inside the rack. Stereo LED meter on its own output |
+| **Line Mixer 12:2** | Line Mixer 6:2's bigger sibling - twelve channels, level as a sliding fader (Reason's own mixer convention) instead of a knob, same pan/mute/master. Stereo LED meter on its own output |
 | **Gain Tool** | Simple stereo gain |
 | **Pulsar** | Dual LFO - two independent modulation sources (sine/triangle/square/random sample-&-hold, free-running Hz or tempo-synced), each on its own CV output. No audio ports; cable a CV output into a compatible CV input (e.g. Tone Generator's PITCH CV) |
 | **Spider CV Merger & Splitter** | Pure CV routing, no processing: 2 MERGE sections (sum 4 CV inputs into 1) and 2 SPLIT sections (duplicate 1 CV input to 4 outputs). No params, no audio ports |
@@ -155,6 +158,8 @@ All knobs: **drag vertically** to turn, **double-click** to reset to default.
 ### Patches and drumsets
 
 Right-click any device's faceplate for **Save Patch...** / **Load Patch...** - a patch (`.orpt`, human-readable JSON) captures the device's full settings, including its sample slots or VST3 plugin choice. Loading requires the same device type, so a Poly Synth patch won't land on a Delay. The loaded patch's name shows on an LCD under the device name (and persists in projects). Build yourself a library of go-to sounds and recall them in any project.
+
+**Browse Presets...** (same right-click menu) opens a window onto that device's own dedicated folder under `presets/` (one per device kind, e.g. `presets/poly_synth/`) - every `.orpt` there, grouped by category, searchable by name/category/description, click to load instantly. The folder exists (and is browsable) for every device kind even before you've put anything in it - drop a file in later and it shows up next time you open the browser, no rebuild needed. Only Poly Synth ships with content today (38 presets); everything else starts as an empty folder ready for you to fill in.
 
 Drum devices additionally offer **Save Drumset... / Load Drumset...** (`.orkit`): a drumset is the *sounds only* - samples plus channel level/pitch/decay/choke - without the step pattern, so you can swap kits under a beat you've already programmed. (A full patch, by contrast, includes the pattern.)
 
@@ -229,6 +234,10 @@ Two octaves, laid out like a piano:
 
 Drum devices also audition from keys (Drum Sampler channels sit on C2-G2; Drum Machine pads on C2/D2/F#2/D#2). Notes route to whichever device holds Master Keyboard Input. Dr. Rex is the exception to "key = pitch": ROOT..ROOT+N-1 each select a *slice*, and ROOT-1 retriggers the whole loop.
 
+### Hardware MIDI input
+
+A physical MIDI keyboard works the same way - notes go to whichever device holds Master Keyboard Input, with real velocity (the computer keyboard is always fixed at full velocity; a MIDI keyboard isn't). Pengo auto-connects to the first available MIDI input port on startup; the rack toolbar's **MIDI** button shows the connected port's name (or "MIDI: none") and opens a menu to pick a different port or disconnect. Recording works identically regardless of which input drove the notes.
+
 ---
 
 ## Projects, export and files
@@ -254,6 +263,8 @@ Drum devices also audition from keys (Drum Sampler channels sit on C2-G2; Drum M
 | Ctrl+N | New project |
 | Ctrl+O | Open project |
 | Ctrl+S | Save (Ctrl+Shift+S: save as) |
+| Ctrl+Z | Undo |
+| Ctrl+Shift+Z / Ctrl+Y | Redo |
 | Shift+drag / Shift+click | Select notes in the piano roll (rubber band / toggle) |
 | Ctrl+C / Ctrl+V | Copy / paste the note selection, or the selected clip |
 | Ctrl+D | Duplicate selected clip after itself |
@@ -285,6 +296,8 @@ src/
   export.rs      offline WAV renderer
   sample.rs      audio file decoding (symphonia) + sample cache
   plugin_host.rs VST3 discovery and instance loading (vst3-host crate)
+  midi_input.rs  hardware MIDI input (midir crate) - note parsing + connection
+  undo.rs        snapshot-based undo/redo history
   devices/       one module per rack device (DSP + faceplate UI)
   rack_ui.rs / seq_ui.rs / mixer_ui.rs   the three areas
   transport.rs   transport panel
@@ -299,7 +312,7 @@ Key design decisions:
 - **Parameters are a flat `Vec<f32>` per device**, mirrored UI-side (source of truth) and pushed as commands. Sample/plugin references live in per-device "slots" persisted as paths
 - **Song playback** compiles clips into a beat-sorted event list; the engine walks it with a cursor, reseeking on seek/loop/edit
 
-Tests (`cargo test`) cover project round-trips, audio decoding, offline export rendering, and (when a VST3 is installed) end-to-end plugin hosting.
+Tests (`cargo test`) cover project round-trips, audio decoding, offline export rendering, undo/redo history, hardware MIDI input (against a real virtual ALSA port, not just message parsing), and (when a VST3 is installed) end-to-end plugin hosting.
 
 ---
 
@@ -307,14 +320,12 @@ Tests (`cargo test`) cover project round-trips, audio decoding, offline export r
 
 Honest list of what's not there yet:
 
-- **No undo** - save often (Ctrl+S is cheap)
 - **VST3 plugin GUIs are not embedded** - plugins get a generic knob panel (first 64 parameters). GUI embedding is a possible future phase
-- **No MIDI hardware input yet** - the computer keyboard is the only live input (MIDI infrastructure is next on the roadmap)
 - **No audio-track recording** - Pengo sequences instruments; it doesn't record microphones
 - Rack cable edits briefly reload any VST3 plugin in the rack (settings survive)
 - **No Players yet** (arpeggiators, chord/scale tools, note echo) - the full delivery path exists now (every instrument has the SEQ CV/GATE input, and a track's own notes can flow through it via the per-track **CV** toggle - see *Sequencer* below), but no actual Player device is built to sit in that cable yet. Cable-testable today with Matrix Pattern Sequencer as a stand-in source
 - **Dr. Octo Rex has no manual slice editing** - Dr. Rex does (MANUAL/DETECT); Octo Rex is still sensitivity-driven auto-detection only
-- No gain-reduction meter on the Compressor - needs a generic per-device metering mechanism first (today's meters are wired specifically to the 8 mixer channels)
+- No gain-reduction meter on the Compressor - today's per-device meters (Hardware Interface, Line Mixer 6:2/12:2) are each wired individually rather than through a generic mechanism any device can opt into
 
 ## A note on legality and content
 

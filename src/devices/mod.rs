@@ -124,6 +124,39 @@ pub fn name(kind: DeviceKind) -> &'static str {
     }
 }
 
+/// Folder name under `presets/` this device kind's preset browser scans -
+/// one dedicated, always-the-same folder per kind, so it can exist (and be
+/// pointed at) long before it has anything in it. `Synth` keeps the
+/// pre-existing `poly_synth` name (see the 80s preset bank); the rest are a
+/// plain snake_case of the kind. Devices with sample/plugin slots
+/// (`sample_slots(kind) > 0`) have their folder gitignored in the repo,
+/// same reasoning as `presets/pianos/` - those patches reference absolute
+/// paths outside the repo (a personal sample library, or a VST3 install
+/// path) and won't resolve on another machine.
+pub fn preset_slug(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Synth => "poly_synth",
+        DeviceKind::Sampler => "sampler",
+        DeviceKind::MultiSampler => "multi_sampler",
+        DeviceKind::DrumSampler => "drum_sampler",
+        DeviceKind::Rex => "rex",
+        DeviceKind::OctoRex => "octo_rex",
+        DeviceKind::PluginHost => "plugin_host",
+        DeviceKind::DrumMachine => "drum_machine",
+        DeviceKind::ToneGen => "tone_gen",
+        DeviceKind::Delay => "delay",
+        DeviceKind::Reverb => "reverb",
+        DeviceKind::Eq2 => "eq",
+        DeviceKind::Compressor => "compressor",
+        DeviceKind::LineMixer => "line_mixer",
+        DeviceKind::LineMixer12 => "line_mixer_12",
+        DeviceKind::GainTool => "gain_tool",
+        DeviceKind::Pulsar => "pulsar",
+        DeviceKind::SpiderCv => "spider_cv",
+        DeviceKind::Matrix => "matrix",
+    }
+}
+
 /// Can the user play this device with the keyboard (notes routed to it)?
 pub fn playable(kind: DeviceKind) -> bool {
     matches!(

@@ -64,7 +64,11 @@ Instrument device ──▶ (optional effect devices) ──▶ Hardware Interfa
 
 ### Notes and who receives them
 
-One device at a time holds **Master Keyboard Input** (orange outline). Click a device's faceplate or its track header to give it input. Your computer keyboard, and recording, target that device. Song clips always play to their own track's device regardless.
+One device at a time holds **Master Keyboard Input** (orange outline). Click a device's faceplate or its track header to give it input. Your computer keyboard, a connected MIDI keyboard, and recording, all target that device. Song clips always play to their own track's device regardless.
+
+### Hardware MIDI input
+
+Pengo auto-connects to the first available MIDI input port on startup. The rack toolbar's **MIDI** button shows the connected port ("MIDI: none" if nothing's connected) - click it to see every currently available port and pick a different one, or Disconnect. A MIDI keyboard sends real velocity (0-127, scaled to 0.0-1.0), unlike the computer keyboard which is always fixed at full velocity - useful for dynamics when recording. Notes work identically to the computer keyboard otherwise: they go to whichever device holds Master Keyboard Input, and are recorded into a take the same way if the transport is playing and armed.
 
 ---
 
@@ -271,11 +275,11 @@ Four identical peaking bands, each under its own **A**/**B**/**C**/**D** label c
 
 ### Line Mixer 6:2 (utility)
 
-Six stereo inputs → one stereo output, per channel LVL/PAN/MUTE + MASTER, a groove divider between each channel. MUTE lights up solid when engaged (not just a colour change) so it reads at a glance. Use it to submix several devices into one mixer channel (note: they'll share one export stem).
+Six stereo inputs → one stereo output, per channel LVL/PAN/MUTE + MASTER, a groove divider between each channel. MUTE lights up solid when engaged (not just a colour change) so it reads at a glance. A stereo LED meter beside the name plate shows the device's own summed stereo output level, live. Use it to submix several devices into one mixer channel (note: they'll share one export stem).
 
 ### Line Mixer 12:2 (utility)
 
-Same idea as Line Mixer 6:2, twice the channels - twelve stereo inputs → one stereo output. LEVEL is a sliding fader here instead of a knob (drag vertically, double-click resets to unity), matching Reason's own mixer devices; PAN and MUTE work the same as the 6:2. Reach for this one when six channels isn't enough submixing headroom.
+Same idea as Line Mixer 6:2, twice the channels - twelve stereo inputs → one stereo output. LEVEL is a sliding fader here instead of a knob (drag vertically, double-click resets to unity), matching Reason's own mixer devices; PAN and MUTE work the same as the 6:2. Also has a stereo LED meter beside the name plate. Reach for this one when six channels isn't enough submixing headroom.
 
 ### Gain Tool (utility)
 
@@ -307,7 +311,7 @@ Cable **CV OUT** into a modulation target (e.g. Tone Generator's PITCH CV, for a
 
 ### Hardware Interface (fixed)
 
-Top of the rack. Front: a label and the Pengo logo, which glows orange once the rack has at least one device (off on an empty rack). Rear: the 8 stereo input pairs that feed the Main Mixer. This is where every chain must terminate to be heard.
+Top of the rack. Front: a label, a stereo LED meter showing the final post-master-fader output level (the same figure as the Main Mixer's own master meters, visible here without switching views), and the Pengo logo, which glows orange once the rack has at least one device (off on an empty rack). Rear: the 8 stereo input pairs that feed the Main Mixer. This is where every chain must terminate to be heard.
 
 ---
 
@@ -385,7 +389,9 @@ Gain staging: aim for channel meters living in the green with amber peaks; if th
 - **Samples and plugins are stored as file paths**, not audio - keep your library folders in place. If a file is missing on load, that slot is silent; a failed *save* or *open* pops an error dialog
 - Projects are forward-compatible: older files load into newer app versions (new device parameters get defaults)
 
-There is **no undo** - save early, save often, and use save-as before big experiments.
+### Undo/redo
+
+**Ctrl+Z** undoes the last edit; **Ctrl+Shift+Z** (or **Ctrl+Y**) redoes it. Covers the same scope as a saved project - rack devices/params/samples/cables, sequencer clips/notes, tempo/time signature/loop/click, and the Main Mixer strips. Also on the Rack's **EDIT** menu (greyed out when there's nothing to undo/redo). A drag (a knob turn, a fader move, a note drag) counts as one undo step regardless of how long you hold it, not one step per pixel. Undo/redo stops playback (like opening a project does) - the transport position itself isn't part of what's undone. Opening/creating a new project clears the history (there's nothing meaningful to undo back into a different project).
 
 ---
 
@@ -436,16 +442,25 @@ Files with SMPTE timecode instead of a musical tempo grid aren't supported (ther
 
 | File | What it holds | How |
 |------|--------------|-----|
-| `.orpt` patch | One device's complete settings (knobs + sample slots/plugin choice) | Right-click faceplate → Save/Load Patch |
+| `.orpt` patch | One device's complete settings (knobs + sample slots/plugin choice) | Right-click faceplate → Save/Load Patch, or Browse Presets... |
 | `.orkit` drumset | Drum device's *sounds only* - samples + channel level/pitch/decay/choke. Pattern untouched | Right-click drum device → Save/Load Drumset |
 
 - Patches are kind-locked: a Poly Synth patch loads only onto a Poly Synth
 - The loaded patch/drumset name shows on a small **green LCD under the device's name plate** (metadata name if the patch has one, else the filename). Saving a patch names the display too, and the name persists in projects
 - An **asterisk** appears after the name once you tweak any knob or sample slot - the sound has drifted from the saved patch. Re-saving or re-loading clears it. Works on every device
 - Both are readable JSON with optional name/category/description metadata
-- Suggested library layout: `presets/poly_synth/`, `presets/kits/`, `presets/pianos/`... name files `Category - Name.orpt`
-- Ships with 8 Poly Synth presets in `presets/poly_synth/` (self-contained, no external file references)
-- Patches for sample-based devices (Sampler/Multi Sampler/Drum Sampler) store *paths* to your own audio files, so they're only portable if you bring the same library - `presets/pianos/` is gitignored for exactly this reason (e.g. 3 Fender Rhodes Multi Sampler patches built from a local library live there but aren't shipped). Map your own samples the same way and populate your own `presets/<category>/` folders freely - they just won't travel with the repo
+
+### Browsing presets
+
+Every device kind has its own dedicated folder under `presets/` - right-click a faceplate → **Browse Presets...** opens a window listing every `.orpt` in that device's folder, grouped by category and sorted alphabetically, with a search box that matches name, category and description. Click a preset to load it immediately (no second confirmation step). An empty folder just shows "No presets yet" rather than an error - **the folder exists and is ready to browse from the moment the device exists, whether or not you've put anything in it yet.**
+
+The list is re-read from disk every time you open the browser - nothing is cached, so a `.orpt` file you drop into the folder (by hand, or via Save Patch) shows up the next time you open the browser for that device, with no rebuild or relaunch needed.
+
+The folder-per-device convention (see `devices::preset_slug` in the source if you're curious about the exact names): `presets/poly_synth/`, `presets/sampler/`, `presets/multi_sampler/`, `presets/drum_sampler/`, `presets/rex/`, `presets/octo_rex/`, `presets/plugin_host/`, `presets/drum_machine/`, `presets/tone_gen/`, `presets/delay/`, `presets/reverb/`, `presets/eq/`, `presets/compressor/`, `presets/line_mixer/`, `presets/line_mixer_12/`, `presets/gain_tool/`, `presets/pulsar/`, `presets/spider_cv/`, `presets/matrix/`.
+
+Ships with 38 Poly Synth presets in `presets/poly_synth/` (self-contained, no external file references) - the original 18-patch starter bank plus a 20-patch 80s pop/R&B bank (see the Poly Synth section above). Every other folder starts empty - populate them as you build your own library.
+
+Patches for sample- or plugin-based devices (Sampler, Multi Sampler, Drum Sampler, Dr. Rex, Dr. Octo Rex, Plugin Host) store *paths* to your own audio files or VST3 installs, so they're only portable if you bring the same library/plugin - their six folders are gitignored for exactly this reason (same as `presets/pianos/`, e.g. 3 Fender Rhodes Multi Sampler patches built from a local library live there but aren't shipped). Every other device's folder holds fully self-contained patches (params only) and is tracked normally.
 
 Workflow: build a kit in the Drum Sampler once → Save Drumset. Next song: program the beat first, then audition kits under it with Load Drumset.
 
@@ -479,13 +494,15 @@ Drum devices are step-based, so match the **STEPS** length to your bar:
 | L | Loop on/off |
 | Ctrl+N / O / S | New / open / save project |
 | Ctrl+Shift+S | Save as |
+| Ctrl+Z | Undo |
+| Ctrl+Shift+Z / Ctrl+Y | Redo |
 | Ctrl+E | Export mix WAV |
 | Ctrl+Shift+E | Export mix + stems |
 | Ctrl+M | Export MIDI - whole song |
 | Ctrl+Shift+M | Export MIDI - selected track |
 | Ctrl+I | Import MIDI... |
 
-All of the above are also on the Rack's **FILE** menu.
+All of the above are also on the Rack's **FILE** menu, except Undo/Redo which are on the **EDIT** menu next to it (greyed out when there's nothing to undo/redo).
 
 ### Editing
 
@@ -546,9 +563,11 @@ Dr. Rex and Dr. Octo Rex are the instruments where these keys don't mean pitch: 
 
 **Dr. Rex found the wrong number of slices** - drag SENS; the waveform's orange markers update live so you can see the effect before committing (or switch to MANUAL and place them yourself).
 
+**MIDI keyboard doesn't play anything** - check the rack toolbar's **MIDI** button shows your keyboard's name, not "MIDI: none" (open the menu and pick it if it's listed but not connected - a keyboard plugged in after Pengo started won't auto-connect on its own). Then confirm a device holds Master Keyboard Input (click its faceplate) - a MIDI keyboard plays the same target as the computer keyboard, it needs a device selected the same way.
+
 ### Current limitations (honest list)
 
-No undo · no MIDI hardware input yet · no audio recording (instruments only) · VST3 GUIs not embedded (generic knobs) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · plugin briefly reloads on cable edits · Dr. Octo Rex has no manual slice editing yet (Dr. Rex does) · no Players yet (arpeggiators, chord/scale tools) - the full CV/Gate delivery path exists now (every instrument's SEQ CV/GATE input, plus each track's **CV** toggle to route its own notes through it, monophonically), but no actual Player device is built to sit in that cable yet; live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · no gain-reduction meter on the Compressor.
+No audio recording (instruments only) · VST3 GUIs not embedded (generic knobs) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · plugin briefly reloads on cable edits · Dr. Octo Rex has no manual slice editing yet (Dr. Rex does) · no Players yet (arpeggiators, chord/scale tools) - the full CV/Gate delivery path exists now (every instrument's SEQ CV/GATE input, plus each track's **CV** toggle to route its own notes through it, monophonically), but no actual Player device is built to sit in that cable yet; live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · no gain-reduction meter on the Compressor · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input) and no CC/pitch-bend handling yet, notes only.
 
 ---
 

@@ -1,9 +1,11 @@
-use crate::devices::{self, PortKind};
+use crate::devices::{self, DeviceKind, PortKind};
+use crate::engine::EngineHandle;
 use crate::graph::{DeviceId, HARDWARE_ID, InPort, OutPort, Rack};
 use crate::sample::SampleCache;
 use crate::theme;
 use crate::widgets;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
+use std::collections::HashMap;
 
 pub const RACK_UNIT: f32 = 70.0;
 const RAIL_WIDTH: f32 = 28.0;
@@ -33,6 +35,31 @@ pub struct RackUi {
     jacks: Vec<JackInfo>,
     /// Pengo logo texture, lazily uploaded once on the first frame.
     logo: Option<egui::TextureHandle>,
+    /// Hardware Interface's stereo output meter (fall ballistics), reusing
+    /// the Main Mixer's post-master-fader peak - "what's ultimately coming
+    /// out of the rack", visible without switching to the Mixer view.
+    hw_meter: [f32; 2],
+    /// Same ballistics, per Line Mixer 6:2/12:2 device id in the rack.
+    mixer_meters: HashMap<DeviceId, [f32; 2]>,
+    /// Open while browsing a device's `presets/<slug>/` folder (right-click
+    /// a faceplate -> Browse Presets...); `None` otherwise.
+    preset_browser: Option<PresetBrowser>,
+}
+
+struct PresetBrowser {
+    device: DeviceId,
+    kind: DeviceKind,
+    filter: String,
+}
+
+/// One `.orpt` found in a device's preset folder, with its metadata for
+/// display (loaded fully up front - these are tiny JSON files, and we need
+/// the params/samples anyway the moment the user clicks one).
+struct PresetEntry {
+    path: std::path::PathBuf,
+    name: String,
+    category: String,
+    description: String,
 }
 
 #[derive(Default)]
@@ -42,11 +69,47 @@ pub struct RackOutput {
     /// Set by the FILE toolbar menu; the app runs it after the frame's
     /// rack pass (the dialogs block).
     pub file_action: Option<crate::app::FileAction>,
+    /// Set by the MIDI toolbar menu; the app owns the actual `midir`
+    /// connection so it has to run this too.
+    pub midi_action: Option<crate::midi_input::MidiAction>,
 }
 
 impl RackUi {
-    pub fn ui(&mut self, rack: &mut Rack, cache: &mut SampleCache, ui: &mut Ui) -> RackOutput {
+    pub fn ui(
+        &mut self,
+        rack: &mut Rack,
+        cache: &mut SampleCache,
+        engine: Option<&mut EngineHandle>,
+        undo: &crate::undo::UndoHistory,
+        midi_port_name: Option<&str>,
+        ui: &mut Ui,
+    ) -> RackOutput {
         let mut out = RackOutput::default();
+
+        // Meter ballistics: jump up, fall smoothly - same pattern as the
+        // Main Mixer's own meters (mixer_ui.rs).
+        if let Some(engine) = &engine {
+            self.hw_meter[0] = engine.master_peak(0).max(self.hw_meter[0] * 0.92);
+            self.hw_meter[1] = engine.master_peak(1).max(self.hw_meter[1] * 0.92);
+            for device in &rack.devices {
+                let fresh = match device.kind {
+                    DeviceKind::LineMixer => {
+                        Some((engine.mixer6_peak(device.id, 0), engine.mixer6_peak(device.id, 1)))
+                    }
+                    DeviceKind::LineMixer12 => Some((
+                        engine.mixer12_peak(device.id, 0),
+                        engine.mixer12_peak(device.id, 1),
+                    )),
+                    _ => None,
+                };
+                if let Some((l, r)) = fresh {
+                    let entry = self.mixer_meters.entry(device.id).or_insert([0.0, 0.0]);
+                    entry[0] = l.max(entry[0] * 0.92);
+                    entry[1] = r.max(entry[1] * 0.92);
+                }
+            }
+            self.mixer_meters.retain(|id, _| rack.devices.iter().any(|d| d.id == *id));
+        }
 
         // -- Toolbar --
         // The logo itself now lives on the Hardware Interface panel below
@@ -85,6 +148,20 @@ impl RackUi {
                     }
                 }
             });
+            ui.menu_button(RichText::new("EDIT").color(theme::ACCENT), |ui| {
+                use crate::app::FileAction;
+                for (label, action, enabled) in [
+                    ("Undo (Ctrl+Z)", FileAction::Undo, undo.can_undo()),
+                    ("Redo (Ctrl+Shift+Z)", FileAction::Redo, undo.can_redo()),
+                ] {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        if ui.button(label).clicked() {
+                            out.file_action = Some(action);
+                            ui.close();
+                        }
+                    });
+                }
+            });
             ui.menu_button(RichText::new("CREATE").color(theme::ACCENT), |ui| {
                 for &kind in devices::ALL_KINDS {
                     if ui.button(devices::name(kind)).clicked() {
@@ -93,6 +170,31 @@ impl RackUi {
                             self.selected = Some(id);
                         }
                         out.topology_changed = true;
+                        ui.close();
+                    }
+                }
+            });
+            let midi_label = match midi_port_name {
+                Some(name) => format!("MIDI: {name}"),
+                None => "MIDI: none".to_string(),
+            };
+            ui.menu_button(RichText::new(midi_label).color(theme::ACCENT), |ui| {
+                use crate::midi_input::MidiAction;
+                let ports = crate::midi_input::list_ports();
+                if ports.is_empty() {
+                    ui.label(RichText::new("No MIDI inputs detected").color(theme::TEXT_DIM));
+                }
+                for port in ports {
+                    let connected = midi_port_name == Some(port.name.as_str());
+                    if ui.selectable_label(connected, &port.name).clicked() {
+                        out.midi_action = Some(MidiAction::Connect(port.id));
+                        ui.close();
+                    }
+                }
+                if midi_port_name.is_some() {
+                    ui.separator();
+                    if ui.button("Disconnect").clicked() {
+                        out.midi_action = Some(MidiAction::Disconnect);
                         ui.close();
                     }
                 }
@@ -162,7 +264,83 @@ impl RackUi {
         {
             self.selected = None;
         }
+        self.preset_browser_window(ui, rack, &mut out);
         out
+    }
+
+    /// Renders the preset browser window if one is open (right-click a
+    /// faceplate -> Browse Presets...). Scans `presets/<slug>/` fresh every
+    /// time - no caching, so a file dropped into that folder shows up the
+    /// next time this window opens without needing a rebuild or relaunch.
+    fn preset_browser_window(&mut self, ui: &mut Ui, rack: &mut Rack, out: &mut RackOutput) {
+        let Some(browser) = &mut self.preset_browser else {
+            return;
+        };
+        let mut close = false;
+        let mut load_path = None;
+        egui::Window::new(format!("Presets - {}", devices::name(browser.kind)))
+            .collapsible(false)
+            .resizable(true)
+            .default_size([420.0, 480.0])
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Search:");
+                    ui.text_edit_singleline(&mut browser.filter);
+                });
+                ui.separator();
+                let slug = devices::preset_slug(browser.kind);
+                // Anchored to where this was built (like `project.rs`'s
+                // preset-bank tests), not the process's current directory -
+                // otherwise a desktop launcher or a terminal opened
+                // somewhere else would silently look in the wrong place.
+                let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("presets").join(slug);
+                let mut entries = list_presets(&dir, browser.kind);
+                let filter = browser.filter.to_lowercase();
+                if !filter.is_empty() {
+                    entries.retain(|e| {
+                        e.name.to_lowercase().contains(&filter)
+                            || e.category.to_lowercase().contains(&filter)
+                            || e.description.to_lowercase().contains(&filter)
+                    });
+                }
+                entries.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.name.cmp(&b.name)));
+                if entries.is_empty() {
+                    ui.label(
+                        RichText::new(format!("No presets yet - drop .orpt files into presets/{slug}/"))
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut last_category: Option<&str> = None;
+                    for entry in &entries {
+                        let category =
+                            if entry.category.is_empty() { "Uncategorised" } else { &entry.category };
+                        if last_category != Some(category) {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(category).strong().color(theme::ACCENT));
+                            last_category = Some(category);
+                        }
+                        let mut button = ui.button(&entry.name);
+                        if !entry.description.is_empty() {
+                            button = button.on_hover_text(&entry.description);
+                        }
+                        if button.clicked() {
+                            load_path = Some(entry.path.clone());
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if let Some(path) = load_path {
+            apply_loaded_patch(rack, browser.device, &path, out);
+            close = true;
+        }
+        if close {
+            self.preset_browser = None;
+        }
     }
 
     /// Paints one device (or the Hardware Interface when `id` is None).
@@ -288,30 +466,15 @@ impl RackUi {
                         .add_filter("Pengo patch", &[crate::project::PATCH_EXTENSION])
                         .pick_file()
                     {
-                        match crate::project::load_patch(&path) {
-                            Ok(patch) => {
-                                // Prefer the patch's metadata name (preset
-                                // banks fill it); fall back to the filename.
-                                let display = if patch.name.is_empty() {
-                                    stem_of(&path)
-                                } else {
-                                    patch.name.clone()
-                                };
-                                if let Some(device) =
-                                    rack.devices.iter_mut().find(|d| d.id == id)
-                                {
-                                    match crate::project::apply_patch(device, patch) {
-                                        Ok(()) => {
-                                            device.patch_name = Some(display);
-                                            out.topology_changed = true;
-                                        }
-                                        Err(err) => widgets::error_box("Patch not applied", &err),
-                                    }
-                                }
-                            }
-                            Err(err) => widgets::error_box("Patch load failed", &err),
-                        }
+                        apply_loaded_patch(rack, id, &path, out);
                     }
+                    ui.close();
+                }
+                if ui.button("Browse Presets...").clicked()
+                    && let Some(kind) = device_kind
+                {
+                    self.preset_browser =
+                        Some(PresetBrowser { device: id, kind, filter: String::new() });
                     ui.close();
                 }
                 ui.separator();
@@ -356,6 +519,33 @@ impl RackUi {
                 egui::Stroke::new(1.5, theme::ACCENT),
                 egui::StrokeKind::Inside,
             );
+        }
+
+        // Stereo LED meter, in the empty space below the name plate/patch
+        // LCD (left strip, outside `content` entirely) - deliberately NOT
+        // inside the per-device content area, so it can't compete with a
+        // device's own control layout for width (Line Mixer 12:2's 12
+        // columns already fit the panel width with near-zero margin per
+        // item 40; squeezing them for a meter would risk clipping).
+        let meter = match id {
+            None => Some((self.hw_meter[0], self.hw_meter[1])),
+            Some(id) => self.mixer_meters.get(&id).map(|m| (m[0], m[1])),
+        };
+        if !self.rear
+            && !collapsed
+            && let Some((l, r)) = meter
+        {
+            let meter_top = device_rect.top() + if patch_name.is_some() { 46.0 } else { 27.0 };
+            let meter_rect = Rect::from_min_max(
+                Pos2::new(device_rect.left() + 18.0, meter_top),
+                Pos2::new(device_rect.left() + 150.0, device_rect.bottom() - 8.0),
+            );
+            if meter_rect.height() > 10.0 {
+                ui.new_child(UiBuilder::new().max_rect(meter_rect)).horizontal(|ui| {
+                    widgets::led_meter(ui, l, meter_rect.height());
+                    widgets::led_meter(ui, r, meter_rect.height());
+                });
+            }
         }
 
         let mut child = ui.new_child(UiBuilder::new().max_rect(content));
@@ -545,6 +735,52 @@ fn set_patch_name(rack: &mut Rack, id: DeviceId, name: String) {
     }
 }
 
+/// Loads a `.orpt` and applies it to `id` - shared by the raw "Load
+/// Patch..." file picker and the preset browser's click-to-load.
+fn apply_loaded_patch(rack: &mut Rack, id: DeviceId, path: &std::path::Path, out: &mut RackOutput) {
+    match crate::project::load_patch(path) {
+        Ok(patch) => {
+            // Prefer the patch's metadata name (preset banks fill it); fall
+            // back to the filename.
+            let display = if patch.name.is_empty() { stem_of(path) } else { patch.name.clone() };
+            if let Some(device) = rack.devices.iter_mut().find(|d| d.id == id) {
+                match crate::project::apply_patch(device, patch) {
+                    Ok(()) => {
+                        device.patch_name = Some(display);
+                        out.topology_changed = true;
+                    }
+                    Err(err) => widgets::error_box("Patch not applied", &err),
+                }
+            }
+        }
+        Err(err) => widgets::error_box("Patch load failed", &err),
+    }
+}
+
+/// Every `.orpt` in `dir` whose kind matches (a stray/mismatched file is
+/// skipped rather than shown broken - the folder is meant to be
+/// kind-specific, but nothing stops a misplaced file). `dir` not existing
+/// yet (a device with no presets built for it) is just an empty result,
+/// not an error - browsing an unpopulated folder is the expected default.
+fn list_presets(dir: &std::path::Path, kind: DeviceKind) -> Vec<PresetEntry> {
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    read_dir
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == crate::project::PATCH_EXTENSION))
+        .filter_map(|e| {
+            let path = e.path();
+            let patch = crate::project::load_patch(&path).ok()?;
+            if patch.kind != kind {
+                return None;
+            }
+            let name = if patch.name.is_empty() { stem_of(&path) } else { patch.name };
+            Some(PresetEntry { path, name, category: patch.category, description: patch.description })
+        })
+        .collect()
+}
+
 fn front_content(
     ui: &mut Ui,
     rack: &mut Rack,
@@ -648,5 +884,54 @@ fn draw_cable(painter: &egui::Painter, a: Pos2, b: Pos2, color: Color32, alpha: 
     ));
     for p in [a, b] {
         painter.circle_filled(p, 5.0, color.linear_multiply(1.2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_patch(dir: &std::path::Path, filename: &str, kind: DeviceKind, name: &str, category: &str) {
+        let json = format!(
+            r#"{{"version":1,"kind":"{:?}","name":"{name}","category":"{category}","description":"","params":[],"samples":[]}}"#,
+            kind
+        );
+        std::fs::write(dir.join(filename), json).unwrap();
+    }
+
+    #[test]
+    fn list_presets_skips_mismatched_kinds_and_non_patch_files() {
+        let dir = std::env::temp_dir().join(format!("pengo_preset_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_patch(&dir, "brass.orpt", DeviceKind::Synth, "OB Brass", "Brass");
+        write_patch(&dir, "pad.orpt", DeviceKind::Synth, "Glass Pad", "Pad");
+        write_patch(&dir, "wrong-kind.orpt", DeviceKind::Delay, "Not A Synth Patch", "");
+        std::fs::write(dir.join("notes.txt"), "not a patch").unwrap();
+
+        let mut entries = list_presets(&dir, DeviceKind::Synth);
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(entries.len(), 2, "expected the 2 Synth patches only, got {:?}", entries.iter().map(|e| &e.name).collect::<Vec<_>>());
+        assert_eq!(entries[0].name, "Glass Pad");
+        assert_eq!(entries[0].category, "Pad");
+        assert_eq!(entries[1].name, "OB Brass");
+        assert_eq!(entries[1].category, "Brass");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn list_presets_on_a_missing_directory_is_empty_not_an_error() {
+        let dir = std::env::temp_dir().join("pengo_preset_test_does_not_exist_at_all");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(list_presets(&dir, DeviceKind::Synth).is_empty());
+    }
+
+    #[test]
+    fn every_device_kind_has_a_distinct_preset_slug() {
+        let mut slugs: Vec<&str> = devices::ALL_KINDS.iter().map(|&k| devices::preset_slug(k)).collect();
+        let before = slugs.len();
+        slugs.sort_unstable();
+        slugs.dedup();
+        assert_eq!(slugs.len(), before, "two device kinds share a preset_slug - they'd read/write the same folder");
     }
 }

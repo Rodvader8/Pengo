@@ -107,16 +107,12 @@ pub struct PatchRef<'a> {
 pub struct Patch {
     pub version: u32,
     pub kind: crate::devices::DeviceKind,
-    // Metadata is currently informational (readable in the file, shown by
-    // future preset browsers); the app itself doesn't display it yet.
+    // Shown by the rack toolbar's preset browser (rack_ui.rs).
     #[serde(default)]
-    #[allow(dead_code)]
     pub name: String,
     #[serde(default)]
-    #[allow(dead_code)]
     pub category: String,
     #[serde(default)]
-    #[allow(dead_code)]
     pub description: String,
     pub params: Vec<f32>,
     #[serde(default)]

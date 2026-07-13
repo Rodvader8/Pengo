@@ -5,7 +5,7 @@ use crate::graph::{DeviceId, Rack};
 // mirror the rack: every playable device gets one. The compiled song is a
 // flat, beat-sorted note event list the engine walks with a cursor.
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Note {
     pub key: u8,
     /// Beats from clip start.
@@ -14,7 +14,7 @@ pub struct Note {
     pub velocity: f32,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Clip {
     /// Absolute song position in beats.
     pub start: f64,
@@ -22,7 +22,7 @@ pub struct Clip {
     pub notes: Vec<Note>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Track {
     pub device: DeviceId,
     pub clips: Vec<Clip>,
@@ -52,7 +52,7 @@ pub fn default_snap() -> f64 {
     0.25 // 1/16
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Song {
     pub tracks: Vec<Track>,
 }

@@ -5,6 +5,7 @@ mod export;
 mod graph;
 mod midi_export;
 mod midi_import;
+mod midi_input;
 mod mixer_ui;
 mod plugin_host;
 mod project;
@@ -14,6 +15,7 @@ mod seq_ui;
 mod song;
 mod theme;
 mod transport;
+mod undo;
 mod widgets;
 
 /// The Pengo logo, optimised to 500x500 webp - the app's one embedded
