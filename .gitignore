@@ -15,3 +15,12 @@
 /presets/rex/
 /presets/octo_rex/
 /presets/plugin_host/
+
+# Local working documents - reference material, never published
+/reason_*.md
+/SOP.md
+/Notes-on-build.docx
+
+# Internal AI/working docs - local only, not published
+/CLAUDE.md
+/.claude/
