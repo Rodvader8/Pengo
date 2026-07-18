@@ -20,9 +20,11 @@ use xcb::{Xid, x};
 //   truth for saving projects/patches. These write-backs deliberately do NOT
 //   go to the engine (the plugin already has the value) and bypass undo.
 //
-// Known v1 limitations, accepted: the host runs no VST3 Linux IRunLoop, so a
-// plugin whose GUI relies on host timers may not repaint (Surge XT verified
-// working); windows are not user-resizable (plugin-driven resizes only).
+// The host provides the VST3 Linux IRunLoop service (vendored vst3-host
+// patch - see vendor/vst3-host and CLAUDE.md item 62): pump() drives each
+// plugin's registered run-loop timers and fd handlers every frame, which
+// is what makes VSTGUI-based editors (sfizz) paint and respond. Known
+// limitation: windows are not user-resizable (plugin-driven resizes only).
 
 struct EditorWindow {
     device: DeviceId,
@@ -146,6 +148,9 @@ impl EditorWindow {
         let Ok(mut plugin) = self.plugin.lock() else {
             return false;
         };
+        // Drive the plugin's registered IRunLoop timers/fd-handlers -
+        // VSTGUI-based editors (sfizz) paint and take input ONLY via this.
+        plugin.service_run_loop();
         if let Some((w, h)) = plugin.take_editor_resize_request() {
             let (w, h) = (w.max(1) as u32, h.max(1) as u32);
             self.conn.send_request(&x::ConfigureWindow {

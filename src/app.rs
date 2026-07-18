@@ -848,7 +848,9 @@ impl eframe::App for PengoApp {
         if crate::editor::any_open() {
             // The editor windows live outside egui: keep frames coming so
             // their events are pumped even when Pengo's own UI is idle.
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            // ~60Hz: VSTGUI editors animate via our IRunLoop timers, which
+            // only fire as often as this pump runs.
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         self.show_midi_import_dialog(&ctx);
 

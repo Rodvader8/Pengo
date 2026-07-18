@@ -17,5 +17,7 @@ rtrb = "0.3.4"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 symphonia = { version = "0.6", features = ["mp3", "aiff"] }
-vst3-host = "0.5.0"
+# Vendored (vendor/vst3-host) to add the VST3 Linux IRunLoop host service
+# that VSTGUI-based plugin editors require - see CLAUDE.md item 62.
+vst3-host = { path = "vendor/vst3-host" }
 xcb = "1.7.0"
