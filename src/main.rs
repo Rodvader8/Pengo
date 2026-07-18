@@ -1,5 +1,6 @@
 mod app;
 mod devices;
+mod editor;
 mod engine;
 mod export;
 mod graph;

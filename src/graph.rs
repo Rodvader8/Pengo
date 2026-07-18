@@ -309,6 +309,7 @@ impl Rack {
                 revision: device.revision,
                 dsp: devices::make_dsp(
                     device.kind,
+                    device.id,
                     &device.params,
                     &device.samples,
                     cache,

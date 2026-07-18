@@ -312,7 +312,7 @@ mod tests {
             let path = entry.path();
             let patch = load_patch(&path).unwrap();
             let mut cache = SampleCache::default();
-            let mut dsp = crate::devices::make_dsp(DeviceKind::Synth, &patch.params, &[], &mut cache, 44100.0);
+            let mut dsp = crate::devices::make_dsp(DeviceKind::Synth, 1, &patch.params, &[], &mut cache, 44100.0);
             dsp.note_on(60, 1.0);
             let frames = 4096;
             let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];

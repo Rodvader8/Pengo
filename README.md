@@ -34,7 +34,7 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 - **Sample playback** - load your own WAV / AIFF / MP3 / FLAC / OGG one-shots and instruments, including NN-XT-style key/velocity zone mapping in the Multi Sampler
 - **Patches and drumsets** - save any device's settings as a `.orpt` patch; drum devices also save sounds-only `.orkit` drumsets that swap kits without touching the pattern
 - **Preset browser** - every device kind has its own `presets/<device>/` folder with a searchable, category-grouped in-app browser, ready to use even before you've populated it
-- **VST3 hosting** - run third-party VST3 instruments as rack devices with an auto-generated parameter panel, playable from the piano roll
+- **VST3 hosting** - run third-party VST3 instruments as rack devices, playable from the piano roll; open each plugin's own GUI in a floating window (knob moves there sync back for saving) or use the auto-generated parameter panel
 - **Console mixer** - 8 channel strips with faders, pan, mute/solo and live LED metering, plus a master section
 - **Any time signature** - 3/4, 5/4, 6/8, 7/8... the metronome, bar grid and clip snapping all follow
 - **Undo/redo** (Ctrl+Z / Ctrl+Shift+Z) for every rack, sequencer and mixer edit

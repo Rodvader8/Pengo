@@ -833,7 +833,7 @@ fn front_content(
             devices::sync_dynamic_params(device);
             let kind = device.kind;
             let (changes, samples_changed) =
-                devices::front_ui(kind, &mut device.params, &mut device.samples, cache, ui);
+                devices::front_ui(kind, id, &mut device.params, &mut device.samples, cache, ui);
             for (param, value) in changes {
                 out.param_changes.push((id, param, value));
             }

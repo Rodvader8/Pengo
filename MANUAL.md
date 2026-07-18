@@ -233,9 +233,10 @@ Best for: song sections that each want their own loop (verse/chorus/breakdown) w
 Runs a third-party VST3 instrument as a rack device.
 
 - The picker lists plugins found in `~/.vst3` (recommended - subfolders allowed), `/usr/lib/vst3` and `/usr/local/lib/vst3` (instruments first; **EJECT** unloads). Restart the app after installing new plugins - scanning happens at startup
-- The faceplate shows a **generic knob panel** of the plugin's first 64 parameters (scrollable). The plugin's own graphical editor is *not* embedded (roadmap)
+- **EDITOR** opens the plugin's own graphical interface in a floating window (the button only appears for plugins that have one; it lights while open). Close it with the window's close button or the same EDITOR button. Knob moves made in the plugin's GUI flow back into the device, so what you hear is what saves - but they don't create undo steps. The window sizes itself to the plugin and isn't user-resizable
+- The faceplate also shows a **generic knob panel** of the plugin's first 64 parameters (scrollable) - handy for quick tweaks without the full GUI
 - Notes, velocity, tempo and play-state are forwarded; plugin choice + knob values save in projects and patches
-- Quirk: rack cable edits briefly reload the plugin (settings survive; there's a short pause)
+- Quirk: a very small number of plugins may open a GUI that doesn't repaint (Pengo doesn't implement the VST3 Linux IRunLoop host service yet; Surge XT is verified fine). The generic knob panel always works
 
 ### Drum Machine (instrument)
 
@@ -567,7 +568,7 @@ Dr. Rex and Dr. Octo Rex are the instruments where these keys don't mean pitch: 
 
 ### Current limitations (honest list)
 
-No audio recording (instruments only) · VST3 GUIs not embedded (generic knobs) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · plugin briefly reloads on cable edits · Dr. Octo Rex has no manual slice editing yet (Dr. Rex does) · no Players yet (arpeggiators, chord/scale tools) - the full CV/Gate delivery path exists now (every instrument's SEQ CV/GATE input, plus each track's **CV** toggle to route its own notes through it, monophonically), but no actual Player device is built to sit in that cable yet; live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · no gain-reduction meter on the Compressor · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input) and no CC/pitch-bend handling yet, notes only.
+No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo; a rare plugin may need the not-yet-implemented Linux IRunLoop host service to repaint) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Dr. Octo Rex has no manual slice editing yet (Dr. Rex does) · no Players yet (arpeggiators, chord/scale tools) - the full CV/Gate delivery path exists now (every instrument's SEQ CV/GATE input, plus each track's **CV** toggle to route its own notes through it, monophonically), but no actual Player device is built to sit in that cable yet; live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · no gain-reduction meter on the Compressor · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input) and no CC/pitch-bend handling yet, notes only.
 
 ---
 

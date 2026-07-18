@@ -1,18 +1,27 @@
 use super::{PortKind, PortSpec, cv_to_note};
-use crate::graph::{DeviceDsp, MAX_BLOCK, ProcessCtx};
+use crate::graph::{DeviceDsp, DeviceId, MAX_BLOCK, ProcessCtx};
 use crate::plugin_host::{self, ParamInfo};
 use crate::widgets;
 use egui::{RichText, Ui};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use vst3_host::{AudioBuffers, MidiChannel, Plugin};
 
 // Plugin Host: runs a VST3 instrument as a rack device with a generic
-// parameter panel. Notes come from the QWERTY keyboard / piano roll like
-// any instrument; audio goes to the mixer like any device.
+// parameter panel, plus an EDITOR button that opens the plugin's own GUI
+// in a floating window (editor.rs). Notes come from the QWERTY keyboard /
+// piano roll like any instrument; audio goes to the mixer like any device.
 //
 // Params: dynamic - one normalized 0..1 value per plugin parameter, in the
 // plugin's parameter order (see plugin_host::param_info). Sample slot 0
 // holds the .vst3 path (reusing sample-slot persistence).
+//
+// The DSP shares its instance with the UI (`Arc<Mutex<Plugin>>` from
+// plugin_host's registry) so the editor can attach to the live plugin. The
+// audio thread only ever `try_lock`s: if the UI holds the lock (opening or
+// closing an editor can take a while), the block renders silent and a
+// set_param/note event that lands in that window is dropped rather than
+// stalling the audio thread.
 //
 // Rear panel: SEQ CV + SEQ GATE (see synth.rs's header comment) - forwards
 // to the plugin exactly like a keyboard/sequencer note would.
@@ -31,6 +40,7 @@ pub fn default_params() -> Vec<f32> {
 const MAX_KNOBS: usize = 64;
 
 pub fn front_ui(
+    id: DeviceId,
     params: &mut [f32],
     samples: &mut [Option<PathBuf>],
     ui: &mut Ui,
@@ -45,6 +55,7 @@ pub fn front_ui(
                 .and_then(|p| p.file_stem())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "select plugin...".into());
+            let display_name = current.clone();
             egui::ComboBox::from_id_salt("vst3_picker")
                 .selected_text(RichText::new(current).size(10.0))
                 .width(220.0)
@@ -72,14 +83,24 @@ pub fn front_ui(
                         );
                     }
                 });
-            if samples[0].is_some()
-                && ui
+            if let Some(path) = samples[0].clone() {
+                if plugin_host::has_editor(&path) {
+                    let mut open = crate::editor::is_open(id);
+                    if widgets::toggle_button(ui, &mut open, "EDITOR")
+                        .on_hover_text("Open the plugin's own interface in its own window")
+                        .clicked()
+                    {
+                        crate::editor::toggle(id, &display_name, &path);
+                    }
+                }
+                if ui
                     .button(RichText::new("EJECT").size(9.0))
                     .on_hover_text("Unload the plugin")
                     .clicked()
-            {
-                samples[0] = None;
-                plugin_changed = true;
+                {
+                    samples[0] = None;
+                    plugin_changed = true;
+                }
             }
         });
 
@@ -138,7 +159,7 @@ pub fn front_ui(
 }
 
 pub struct Dsp {
-    plugin: Option<Plugin>,
+    plugin: Option<Arc<Mutex<Plugin>>>,
     param_ids: Vec<u32>,
     buffers: AudioBuffers,
     last_tempo: f64,
@@ -148,8 +169,8 @@ pub struct Dsp {
 }
 
 impl Dsp {
-    pub fn new(params: &[f32], path: Option<&PathBuf>, sample_rate: f64) -> Self {
-        let plugin = path.and_then(|p| plugin_host::load(p, sample_rate, params));
+    pub fn new(id: DeviceId, params: &[f32], path: Option<&PathBuf>, sample_rate: f64) -> Self {
+        let plugin = path.and_then(|p| plugin_host::load(id, p, sample_rate, params));
         let param_ids = path
             .and_then(|p| plugin_host::param_info(p))
             .map(|info| info.iter().map(|p| p.id).collect())
@@ -168,26 +189,34 @@ impl Dsp {
 
 impl DeviceDsp for Dsp {
     fn set_param(&mut self, index: usize, value: f32) {
-        if let (Some(plugin), Some(id)) = (&mut self.plugin, self.param_ids.get(index)) {
+        if let (Some(plugin), Some(id)) = (&self.plugin, self.param_ids.get(index))
+            && let Ok(mut plugin) = plugin.try_lock()
+        {
             let _ = plugin.set_parameter(*id, value as f64);
         }
     }
 
     fn note_on(&mut self, note: u8, velocity: f32) {
-        if let Some(plugin) = &mut self.plugin {
+        if let Some(plugin) = &self.plugin
+            && let Ok(mut plugin) = plugin.try_lock()
+        {
             let velocity = (velocity.clamp(0.0, 1.0) * 127.0).round() as u8;
             let _ = plugin.send_midi_note(note.min(127), velocity.max(1), MidiChannel::Ch1);
         }
     }
 
     fn note_off(&mut self, note: u8) {
-        if let Some(plugin) = &mut self.plugin {
+        if let Some(plugin) = &self.plugin
+            && let Ok(mut plugin) = plugin.try_lock()
+        {
             let _ = plugin.send_midi_note_off(note.min(127), MidiChannel::Ch1);
         }
     }
 
     fn all_notes_off(&mut self) {
-        if let Some(plugin) = &mut self.plugin {
+        if let Some(plugin) = &self.plugin
+            && let Ok(mut plugin) = plugin.try_lock()
+        {
             // MIDI CC 123: all notes off.
             let _ = plugin.send_midi_cc(123, 0, MidiChannel::Ch1);
         }
@@ -214,7 +243,10 @@ impl DeviceDsp for Dsp {
             }
         }
 
-        let Some(plugin) = &mut self.plugin else {
+        // try_lock: never stall the audio thread on UI editor work. A missed
+        // block (editor opening/closing) renders silent - a brief dropout
+        // beats a stream underrun.
+        let Some(Ok(mut plugin)) = self.plugin.as_ref().map(|p| p.try_lock()) else {
             outputs[0][..frames].fill(0.0);
             outputs[1][..frames].fill(0.0);
             return;
@@ -264,7 +296,7 @@ mod tests {
         // No .vst3 installed in this sandbox (see plugin_host's own notes) -
         // this verifies the edge-detection bookkeeping itself, independent
         // of whether a real plugin is loaded to actually receive the note.
-        let mut dsp = Dsp::new(&[], None, 44100.0);
+        let mut dsp = Dsp::new(1, &[], None, 44100.0);
         let frames = 64;
         let mut inputs = vec![vec![0.5f32; frames], vec![0.0f32; frames]];
         for i in 32..frames {

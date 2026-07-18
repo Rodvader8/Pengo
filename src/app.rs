@@ -640,6 +640,23 @@ impl PengoApp {
             engine.push_song(song);
             self.mixer.push_all(engine);
         }
+        self.sync_plugin_instances();
+    }
+
+    /// Close editors and release plugin instances for devices that no longer
+    /// exist or whose plugin slot changed. Must follow any graph compile -
+    /// compiling is what loads/swaps instances in the first place.
+    fn sync_plugin_instances(&self) {
+        let alive: Vec<(DeviceId, Option<PathBuf>)> = self
+            .rack
+            .devices
+            .iter()
+            .filter(|d| d.kind == DeviceKind::PluginHost)
+            .map(|d| (d.id, d.samples.first().cloned().flatten()))
+            .collect();
+        // Editors first: an open editor must detach before its instance drops.
+        crate::editor::close_stale(&alive);
+        crate::plugin_host::prune(&alive);
     }
 
     fn push_song(&mut self) {
@@ -699,6 +716,13 @@ enum Area {
     Sequencer,
 }
 
+impl Drop for PengoApp {
+    fn drop(&mut self) {
+        // Plugin views must detach before their instances are torn down.
+        crate::editor::close_all();
+    }
+}
+
 impl eframe::App for PengoApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -715,6 +739,25 @@ impl eframe::App for PengoApp {
         // like QWERTY/shortcuts are - it has nothing to do with UI keyboard
         // focus, a physical keyboard should always reach the target device.
         self.drain_midi_input();
+
+        // Floating plugin-editor windows: handle close/resize events and
+        // fold knob gestures made in a plugin's own GUI back into the
+        // device's params, so projects and patches save what you hear.
+        // These don't go to the engine (the plugin already has the values)
+        // and don't create undo steps.
+        for (device, param, value) in crate::editor::pump() {
+            if let Some(device) = self.rack.devices.iter_mut().find(|d| d.id == device)
+                && let Some(slot) = device.params.get_mut(param)
+            {
+                *slot = value;
+                device.patch_dirty = true;
+            }
+        }
+        if crate::editor::any_open() {
+            // The editor windows live outside egui: keep frames coming so
+            // their events are pumped even when Pengo's own UI is idle.
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
         self.show_midi_import_dialog(&ctx);
 
         self.transport.sync_from_engine();
@@ -838,6 +881,7 @@ impl PengoApp {
                         }
                         if let Some(graph) = graph {
                             engine.push_graph(graph);
+                            self.sync_plugin_instances();
                         }
                     }
                 }

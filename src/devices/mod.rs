@@ -341,6 +341,7 @@ pub fn panel_color(kind: DeviceKind) -> Color32 {
 /// requires a graph recompile).
 pub fn front_ui(
     kind: DeviceKind,
+    id: crate::graph::DeviceId,
     params: &mut [f32],
     samples: &mut [Option<PathBuf>],
     cache: &mut SampleCache,
@@ -366,7 +367,7 @@ pub fn front_ui(
             samples_changed = octo_rex::front_ui(params, samples, cache, ui, &mut changes);
         }
         DeviceKind::PluginHost => {
-            samples_changed = plugin::front_ui(params, samples, ui, &mut changes);
+            samples_changed = plugin::front_ui(id, params, samples, ui, &mut changes);
         }
         DeviceKind::DrumMachine => drums::front_ui(params, ui, &mut changes),
         DeviceKind::ToneGen => tone::front_ui(params, ui, &mut changes),
@@ -386,6 +387,7 @@ pub fn front_ui(
 
 pub fn make_dsp(
     kind: DeviceKind,
+    id: crate::graph::DeviceId,
     params: &[f32],
     samples: &[Option<PathBuf>],
     cache: &mut SampleCache,
@@ -418,6 +420,7 @@ pub fn make_dsp(
             sample_rate,
         )),
         DeviceKind::PluginHost => Box::new(plugin::Dsp::new(
+            id,
             params,
             samples.first().and_then(|p| p.as_ref()),
             sample_rate,
