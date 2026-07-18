@@ -382,6 +382,33 @@ mod tests {
         release(DEV);
     }
 
+    /// Every installed instrument must load, cache param metadata, and
+    /// report its editor state - catches a broken plugin install (or a
+    /// host regression) for the whole ~/.vst3 collection, not just
+    /// whichever plugin happens to be "first".
+    #[test]
+    fn every_discovered_instrument_loads() {
+        let plugins = discovered();
+        if plugins.is_empty() {
+            eprintln!("SKIP: no VST3 plugins installed");
+            return;
+        }
+        for (i, choice) in plugins.iter().filter(|p| p.is_instrument).enumerate() {
+            let device = 9000 + i as DeviceId;
+            let plugin = load(device, &choice.path, 48000.0, &[], None)
+                .unwrap_or_else(|| panic!("{} failed to load", choice.name));
+            let info = param_info(&choice.path).expect("param info cached");
+            eprintln!(
+                "loaded {}: {} params, editor: {}",
+                choice.name,
+                info.len(),
+                has_editor(&choice.path)
+            );
+            drop(plugin);
+            release(device);
+        }
+    }
+
     /// Full state round-trip: capture a blob with a known parameter value,
     /// wreck the value, drop the instance, reload fresh with the blob and
     /// confirm the plugin comes back with the captured value.
