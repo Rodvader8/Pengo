@@ -23,6 +23,13 @@ pub struct ExportSpec<'a> {
     pub end_beats: f64,
 }
 
+/// A custom device name can contain anything - keep stem filenames safe.
+fn sanitize_filename(name: &str) -> String {
+    name.chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c })
+        .collect()
+}
+
 /// Name for a stem file: "CH3 Poly Synth 2".
 fn stem_label(rack: &Rack, channel: usize) -> Option<String> {
     let to = crate::graph::InPort {
@@ -34,7 +41,7 @@ fn stem_label(rack: &Rack, channel: usize) -> Option<String> {
     Some(format!(
         "CH{} {} {}",
         channel + 1,
-        crate::devices::name(device.kind),
+        sanitize_filename(device.display_name()),
         device.id
     ))
 }

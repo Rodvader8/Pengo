@@ -159,15 +159,16 @@ impl PengoApp {
         }
     }
 
-    /// Drains every note event that arrived on the hardware MIDI input's
-    /// background thread since the last frame and dispatches each one
-    /// through the same path QWERTY notes use (`dispatch_note`) - real
-    /// velocity included, unlike QWERTY which is fixed at 1.0.
     /// Hardware pitch bend spans this many semitones each way - the
     /// near-universal keyboard default. Also used by the Plugin Host DSP
     /// to convert back to the 14-bit wire format plugins expect.
     pub const BEND_RANGE_SEMITONES: f32 = 2.0;
 
+    /// Drains every event that arrived on the hardware MIDI input's
+    /// background thread since the last frame: notes dispatch through the
+    /// same path QWERTY uses (`dispatch_note`, real velocity included),
+    /// bend/CC go to the selected device, and the sustain pedal defers
+    /// note-offs here (see the `midi_pedal`/`pedal_held` field docs).
     fn drain_midi_input(&mut self) {
         let Some(rx) = &self.midi_rx else {
             return;
@@ -402,7 +403,7 @@ impl PengoApp {
         let name = self
             .rack
             .device(device)
-            .map(|d| crate::devices::name(d.kind))
+            .map(|d| d.display_name())
             .unwrap_or("track");
         let Some(path) = rfd::FileDialog::new()
             .add_filter("MIDI", &["mid", "midi"])

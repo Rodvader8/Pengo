@@ -342,6 +342,7 @@ pub fn panel_color(kind: DeviceKind) -> Color32 {
 pub fn front_ui(
     kind: DeviceKind,
     id: crate::graph::DeviceId,
+    custom_label: Option<&str>,
     params: &mut [f32],
     samples: &mut [Option<PathBuf>],
     cache: &mut SampleCache,
@@ -367,7 +368,7 @@ pub fn front_ui(
             samples_changed = octo_rex::front_ui(params, samples, cache, ui, &mut changes);
         }
         DeviceKind::PluginHost => {
-            samples_changed = plugin::front_ui(id, params, samples, ui, &mut changes);
+            samples_changed = plugin::front_ui(id, custom_label, params, samples, ui, &mut changes);
         }
         DeviceKind::DrumMachine => drums::front_ui(params, ui, &mut changes),
         DeviceKind::ToneGen => tone::front_ui(params, ui, &mut changes),

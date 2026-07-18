@@ -432,7 +432,10 @@ impl SeqUi {
                 painter.text(
                     rect.min + vec2(16.0, rect.height() / 2.0),
                     egui::Align2::LEFT_CENTER,
-                    format!("{} {}", devices::name(device.kind), track.device),
+                    match &device.custom_name {
+                        Some(_) => device.display_name().to_string(),
+                        None => format!("{} {}", devices::name(device.kind), track.device),
+                    },
                     egui::FontId::proportional(11.0),
                     theme::TEXT,
                 );
@@ -688,7 +691,7 @@ impl SeqUi {
         };
         let device_name = rack
             .device(device)
-            .map(|d| devices::name(d.kind))
+            .map(|d| d.display_name())
             .unwrap_or("?");
 
         ui.horizontal(|ui| {

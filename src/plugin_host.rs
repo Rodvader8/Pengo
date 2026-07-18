@@ -353,6 +353,7 @@ mod tests {
             patch_dirty: false,
             collapsed: false,
             plugin_state: None,
+            custom_name: None,
         };
         device.plugin_state = state_b64(DEV);
         refresh_params(DEV, &mut device.params);

@@ -44,6 +44,14 @@ pub struct RackUi {
     /// Open while browsing a device's `presets/<slug>/` folder (right-click
     /// a faceplate -> Browse Presets...); `None` otherwise.
     preset_browser: Option<PresetBrowser>,
+    /// Open while the user is renaming a device (right-click → Rename
+    /// Device...); `None` otherwise.
+    rename: Option<RenameDialog>,
+}
+
+struct RenameDialog {
+    device: DeviceId,
+    name: String,
 }
 
 struct PresetBrowser {
@@ -265,6 +273,7 @@ impl RackUi {
             self.selected = None;
         }
         self.preset_browser_window(ui, rack, &mut out);
+        self.rename_window(ui, rack);
         out
     }
 
@@ -272,6 +281,50 @@ impl RackUi {
     /// faceplate -> Browse Presets...). Scans `presets/<slug>/` fresh every
     /// time - no caching, so a file dropped into that folder shows up the
     /// next time this window opens without needing a rebuild or relaunch.
+    /// The small "Rename Device" window. Enter or Rename applies; an empty
+    /// name reverts the device to its stock kind name.
+    fn rename_window(&mut self, ui: &mut Ui, rack: &mut Rack) {
+        let Some(dialog) = &mut self.rename else {
+            return;
+        };
+        let stock = rack
+            .device(dialog.device)
+            .map(|d| devices::name(d.kind))
+            .unwrap_or("device");
+        let mut apply = false;
+        let mut close = false;
+        egui::Window::new("Rename Device")
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label(format!("Custom name (empty = \"{stock}\"):"));
+                let response = ui.text_edit_singleline(&mut dialog.name);
+                response.request_focus();
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    apply = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Rename").clicked() {
+                        apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if apply {
+            let trimmed = dialog.name.trim();
+            let device_id = dialog.device;
+            if let Some(device) = rack.devices.iter_mut().find(|d| d.id == device_id) {
+                device.custom_name = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            }
+            close = true;
+        }
+        if close {
+            self.rename = None;
+        }
+    }
+
     fn preset_browser_window(&mut self, ui: &mut Ui, rack: &mut Rack, out: &mut RackOutput) {
         let Some(browser) = &mut self.preset_browser else {
             return;
@@ -357,11 +410,14 @@ impl RackUi {
         out: &mut RackOutput,
     ) -> Option<DeviceId> {
         let (kind, name, collapsed, units) = match id {
-            None => (None, "HARDWARE INTERFACE", false, 1),
+            None => (None, "HARDWARE INTERFACE".to_string(), false, 1),
             Some(id) => {
                 let device = rack.device(id).expect("device exists");
                 let units = if device.collapsed { 1 } else { devices::height_units(device.kind) };
-                (Some(device.kind), devices::name(device.kind), device.collapsed, units)
+                // Owned: borrowing the name from `device` would hold `rack`
+                // across the context-menu closure below, which needs it
+                // mutably.
+                (Some(device.kind), device.display_name().to_string(), device.collapsed, units)
             }
         };
         let height = units as f32 * RACK_UNIT;
@@ -478,6 +534,14 @@ impl RackUi {
                     ui.close();
                 }
                 ui.separator();
+                if ui.button("Rename Device...").clicked() {
+                    let current = rack
+                        .device(id)
+                        .and_then(|d| d.custom_name.clone())
+                        .unwrap_or_default();
+                    self.rename = Some(RenameDialog { device: id, name: current });
+                    ui.close();
+                }
                 if ui.button("Delete Device").clicked() {
                     deleted = Some(id);
                     ui.close();
@@ -499,7 +563,7 @@ impl RackUi {
             ui,
             device_rect,
             base,
-            name,
+            &name,
             patch_name.as_deref(),
             patch_dirty,
             id.map(|_| collapsed),
@@ -832,8 +896,15 @@ fn front_content(
                 .expect("device exists");
             devices::sync_dynamic_params(device);
             let kind = device.kind;
-            let (changes, samples_changed) =
-                devices::front_ui(kind, id, &mut device.params, &mut device.samples, cache, ui);
+            let (changes, samples_changed) = devices::front_ui(
+                kind,
+                id,
+                device.custom_name.as_deref(),
+                &mut device.params,
+                &mut device.samples,
+                cache,
+                ui,
+            );
             for (param, value) in changes {
                 out.param_changes.push((id, param, value));
             }

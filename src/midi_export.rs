@@ -1,4 +1,3 @@
-use crate::devices;
 use crate::graph::Rack;
 use crate::song::{Song, Track};
 use midly::{
@@ -131,7 +130,7 @@ pub fn export_song(
         }
         let name = rack
             .device(track.device)
-            .map(|d| devices::name(d.kind))
+            .map(|d| d.display_name())
             .unwrap_or("Track");
         smf.tracks.push(build_track(name, &events));
     }
@@ -156,7 +155,7 @@ pub fn export_track(
     }
     let name = rack
         .device(track.device)
-        .map(|d| devices::name(d.kind))
+        .map(|d| d.display_name())
         .unwrap_or("Track");
     let mut smf = Smf::new(header());
     smf.tracks.push(tempo_track(tempo_bpm, time_sig));

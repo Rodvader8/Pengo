@@ -107,7 +107,13 @@ impl MixerState {
         };
         let conn = rack.connections.iter().find(|c| c.to == to)?;
         let device = rack.device(conn.from.device)?;
-        Some((format!("{} {}", devices::name(device.kind), device.id), device.kind))
+        Some((
+            match &device.custom_name {
+                Some(_) => device.display_name().to_string(),
+                None => format!("{} {}", devices::name(device.kind), device.id),
+            },
+            device.kind,
+        ))
     }
 
     fn strip(&mut self, c: usize, rack: &Rack, send: &mut Vec<Command>, ui: &mut Ui) {

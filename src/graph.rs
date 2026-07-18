@@ -66,6 +66,23 @@ pub struct RackDevice {
     /// parameters. `None` for other device kinds and pre-blob files.
     #[serde(default)]
     pub plugin_state: Option<String>,
+    /// User-given device name (right-click → Rename Device...), shown on
+    /// the faceplate, track header, mixer strip, exports and plugin-editor
+    /// window titles instead of the kind's stock name. Project-level
+    /// identity, deliberately NOT part of patches. `None` = stock name.
+    #[serde(default)]
+    pub custom_name: Option<String>,
+}
+
+impl RackDevice {
+    /// The name this device shows everywhere user-facing: the user's
+    /// custom name if set, else the device kind's stock name.
+    pub fn display_name(&self) -> &str {
+        self.custom_name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| devices::name(self.kind))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
@@ -148,6 +165,7 @@ impl Rack {
             patch_dirty: false,
             collapsed: false,
             plugin_state: None,
+            custom_name: None,
         });
 
         // Auto-route to the first completely free mixer channel pair.
@@ -532,6 +550,28 @@ mod tests {
 
     fn ctx() -> ProcessCtx {
         ProcessCtx { sample_rate: 44100.0, tempo_bpm: 120.0, playing: true, start_beats: 0.0 }
+    }
+
+    #[test]
+    fn display_name_prefers_custom_and_survives_serde() {
+        let mut rack = Rack::new();
+        let id = rack.add_device(DeviceKind::Synth);
+        let device = rack.devices.iter_mut().find(|d| d.id == id).unwrap();
+        assert_eq!(device.display_name(), "Poly Synth");
+        device.custom_name = Some("Lead Wobble".into());
+        assert_eq!(device.display_name(), "Lead Wobble");
+        // Whitespace-only names fall back to the stock name.
+        device.custom_name = Some("   ".into());
+        assert_eq!(device.display_name(), "Poly Synth");
+        device.custom_name = Some("Lead Wobble".into());
+
+        // The name is project state: it must survive the .orsn serde cycle.
+        let json = serde_json::to_string(&rack).unwrap();
+        let restored: Rack = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            restored.devices.iter().find(|d| d.id == id).unwrap().display_name(),
+            "Lead Wobble"
+        );
     }
 
     fn synth_graph() -> (CompiledGraph, DeviceId) {

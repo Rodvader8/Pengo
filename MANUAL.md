@@ -108,6 +108,7 @@ Left to right:
 - **Right-click a faceplate** → context menu:
   - **Save Patch... / Load Patch...** - the device's complete settings (`.orpt`)
   - **Save Drumset... / Load Drumset...** (drum devices) - sounds only, pattern untouched (`.orkit`)
+  - **Rename Device...** - give the device your own name ("Strings Pad", "Bass - verse"...). It shows on the faceplate, the sequencer track header, the mixer strip, stem/MIDI export names and plugin-editor window titles; saved in the project. Leave the field empty to go back to the stock name. Patches are unaffected (a patch is a sound, not a name)
   - **Delete Device**
 - **▾/▸ fold arrow** (top-right of every faceplate) → collapses a large panel (Multi Sampler, Drum Sampler, Octo Slicer, Plugin Host, and any other multi-row device) down to a 1U strip with just the name and patch display; click again (▸) to unfold. Rear jacks and cables are unaffected either way - only the front control panel hides. The fold state saves with the project
 - Knobs: **drag vertically** to turn, **double-click** to reset. Frequency and time knobs respond exponentially - fine control at the musical end of the range
@@ -242,7 +243,7 @@ Best for: song sections that each want their own loop (verse/chorus/breakdown) w
 Runs a third-party VST3 instrument as a rack device.
 
 - The picker lists plugins found in `~/.vst3` (recommended - subfolders allowed), `/usr/lib/vst3` and `/usr/local/lib/vst3` (instruments first; **EJECT** unloads). Restart the app after installing new plugins - scanning happens at startup
-- **EDITOR** opens the plugin's own graphical interface in a floating window (the button only appears for plugins that have one; it lights while open). Close it with the window's close button or the same EDITOR button. Knob moves made in the plugin's GUI flow back into the device, so what you hear is what saves - but they don't create undo steps. The window sizes itself to the plugin and isn't user-resizable
+- **EDITOR** opens the plugin's own graphical interface in a floating window (the button only appears for plugins that have one; it lights while open). Each window is titled with the plugin plus the device's custom name (or its device number), so several instances of the same plugin stay tellable apart - **Rename Device...** is the way to label them properly. Close it with the window's close button or the same EDITOR button. Knob moves made in the plugin's GUI flow back into the device, so what you hear is what saves - but they don't create undo steps. The window sizes itself to the plugin and isn't user-resizable
 - The faceplate also shows a **generic knob panel** of the plugin's first 64 parameters (scrollable) - handy for quick tweaks without the full GUI
 - Notes, velocity, tempo and play-state are forwarded; plugin choice, knob values **and the plugin's full internal state** (its loaded preset, wavetables - everything, as the plugin's own opaque state blob) save in projects and `.orpt` patches. Loading a patch onto a running plugin switches it instantly - an open editor follows along
 - Quirk: a very small number of plugins may open a GUI that doesn't repaint (Pengo doesn't implement the VST3 Linux IRunLoop host service yet; Surge XT is verified fine). The generic knob panel always works

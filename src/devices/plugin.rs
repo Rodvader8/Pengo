@@ -41,6 +41,7 @@ const MAX_KNOBS: usize = 64;
 
 pub fn front_ui(
     id: DeviceId,
+    custom_label: Option<&str>,
     params: &mut [f32],
     samples: &mut [Option<PathBuf>],
     ui: &mut Ui,
@@ -90,7 +91,14 @@ pub fn front_ui(
                         .on_hover_text("Open the plugin's own interface in its own window")
                         .clicked()
                     {
-                        crate::editor::toggle(id, &display_name, &path);
+                        // Several Plugin Hosts can run the same plugin -
+                        // title each window by the device's custom name
+                        // (Rename Device...), or its id as a tiebreak.
+                        let title = match custom_label {
+                            Some(label) => format!("{display_name} \u{00b7} {label}"),
+                            None => format!("{display_name} #{id}"),
+                        };
+                        crate::editor::toggle(id, &title, &path);
                     }
                 }
                 if ui
