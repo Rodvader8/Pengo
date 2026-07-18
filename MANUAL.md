@@ -435,6 +435,8 @@ Brings a `.mid` file's note data into the project - reuse a part you wrote elsew
 4. **Import** creates one new device + track per non-skipped row, each with a single clip (snapped to whole bars) holding that track's notes - nothing is created until you click this
 5. Note keys import exactly as written in the file - for slice-selector devices (Loop Slicer/Octo Slicer, Drum Sampler, Drum Machine) that means "key" lands on whatever slice/channel that key number happens to trigger, same as manually drawing those notes in the piano roll yourself
 
+**Sustain pedal (CC64) is baked into note lengths**: a note released while the pedal is down keeps its written velocity and rings until the pedal lifts - or until the same key is re-struck, exactly like a real piano - so an imported piano performance sounds held, not choppy. The result is plain notes, fully editable like everything else. Other controllers (mod wheel, pitch bend) and program changes are still ignored - Pengo has no automation lanes yet.
+
 Files with SMPTE timecode instead of a musical tempo grid aren't supported (there's no beat grid to import against); a multi-tempo file imports at its first tempo only, matching Pengo's own lack of tempo automation.
 
 ---

@@ -49,6 +49,13 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedMidi, String> {
         let mut open: HashMap<u8, (i64, f32)> = HashMap::new();
         let mut notes = Vec::new();
         let mut max_end_tick: i64 = 0;
+        // Sustain-pedal (CC64) baking: Pengo stores notes only, so the
+        // pedal is folded into note lengths instead of being dropped - a
+        // note released while the pedal is down keeps sounding (parked
+        // here) until the pedal lifts or the same key is re-struck, which
+        // is what a real piano does. Pedal state is per MIDI channel.
+        let mut pedal_down = [false; 16];
+        let mut sustained: HashMap<u8, (i64, f32, u8)> = HashMap::new();
 
         for ev in raw_track {
             tick += ev.delta.as_int() as i64;
@@ -69,8 +76,13 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedMidi, String> {
                         name = Some(n);
                     }
                 }
-                TrackEventKind::Midi { message, .. } => match message {
+                TrackEventKind::Midi { channel, message } => match message {
                     MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
+                        // Re-striking a key that's still ringing under the
+                        // pedal ends that ring now (piano behaviour).
+                        if let Some((start, velocity, _)) = sustained.remove(&key.as_int()) {
+                            push_note(&mut notes, &mut max_end_tick, key.as_int(), start, tick, velocity, ppq);
+                        }
                         // A second NoteOn on an already-held key implicitly
                         // ends the previous one here (standard MIDI
                         // semantics) rather than leaking an orphaned note.
@@ -80,7 +92,29 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedMidi, String> {
                     }
                     MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
                         if let Some((start, velocity)) = open.remove(&key.as_int()) {
-                            push_note(&mut notes, &mut max_end_tick, key.as_int(), start, tick, velocity, ppq);
+                            if pedal_down[channel.as_int() as usize] {
+                                sustained.insert(key.as_int(), (start, velocity, channel.as_int()));
+                            } else {
+                                push_note(&mut notes, &mut max_end_tick, key.as_int(), start, tick, velocity, ppq);
+                            }
+                        }
+                    }
+                    // CC64 sustain: >= 64 is down, < 64 is up (the MIDI
+                    // convention; half-pedal values bake as full sustain).
+                    MidiMessage::Controller { controller, value } if controller.as_int() == 64 => {
+                        let ch = channel.as_int();
+                        if value.as_int() >= 64 {
+                            pedal_down[ch as usize] = true;
+                        } else {
+                            pedal_down[ch as usize] = false;
+                            sustained.retain(|&key, &mut (start, velocity, note_ch)| {
+                                if note_ch == ch {
+                                    push_note(&mut notes, &mut max_end_tick, key, start, tick, velocity, ppq);
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
                         }
                     }
                     _ => {}
@@ -88,9 +122,13 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedMidi, String> {
                 _ => {}
             }
         }
-        // Safety net for a malformed file with unmatched note-ons: close
-        // them at the track's last tick rather than silently dropping them.
+        // Safety net for a malformed file with unmatched note-ons (or a
+        // pedal that never lifts): close them at the track's last tick
+        // rather than silently dropping them.
         for (key, (start, velocity)) in open {
+            push_note(&mut notes, &mut max_end_tick, key, start, tick, velocity, ppq);
+        }
+        for (key, (start, velocity, _)) in sustained {
             push_note(&mut notes, &mut max_end_tick, key, start, tick, velocity, ppq);
         }
         if notes.is_empty() {
@@ -180,6 +218,99 @@ mod tests {
         assert!((notes[1].start - 6.0).abs() < 0.01);
         assert!((notes[1].length - 1.5).abs() < 0.01);
         assert!((notes[1].velocity - 0.6).abs() < 0.02);
+    }
+
+    /// Build a single-track SMF (480 ppq) from (delta, channel, message).
+    #[cfg(test)]
+    fn smf_of(events: &[(u32, u8, midly::MidiMessage)]) -> Vec<u8> {
+        use midly::{Format, Header, Smf, Timing as MTiming, TrackEvent, TrackEventKind as TEK};
+        let mut smf = Smf::new(Header::new(Format::SingleTrack, MTiming::Metrical(480.into())));
+        let mut track: Vec<TrackEvent> = events
+            .iter()
+            .map(|&(delta, channel, message)| TrackEvent {
+                delta: delta.into(),
+                kind: TEK::Midi { channel: channel.into(), message },
+            })
+            .collect();
+        track.push(TrackEvent {
+            delta: 0.into(),
+            kind: TEK::Meta(midly::MetaMessage::EndOfTrack),
+        });
+        smf.tracks.push(track);
+        let mut bytes = Vec::new();
+        smf.write(&mut bytes).unwrap();
+        bytes
+    }
+
+    fn cc(controller: u8, value: u8) -> midly::MidiMessage {
+        midly::MidiMessage::Controller { controller: controller.into(), value: value.into() }
+    }
+    fn on(key: u8, vel: u8) -> midly::MidiMessage {
+        midly::MidiMessage::NoteOn { key: key.into(), vel: vel.into() }
+    }
+    fn off(key: u8) -> midly::MidiMessage {
+        midly::MidiMessage::NoteOff { key: key.into(), vel: 0.into() }
+    }
+
+    /// 480 ppq: 480 ticks = 1 beat. Pedal down, note released after half a
+    /// beat, pedal lifts at beat 2 - the note must ring the full 2 beats.
+    #[test]
+    fn sustain_pedal_extends_released_notes_to_pedal_lift() {
+        let bytes = smf_of(&[
+            (0, 0, cc(64, 127)),
+            (0, 0, on(60, 100)),
+            (240, 0, off(60)),
+            (720, 0, cc(64, 0)),
+        ]);
+        let imported = parse(&bytes).expect("parse");
+        let notes = &imported.tracks[0].notes;
+        assert_eq!(notes.len(), 1);
+        assert!((notes[0].start - 0.0).abs() < 1e-9);
+        assert!((notes[0].length - 2.0).abs() < 1e-9, "length {} != 2.0 beats", notes[0].length);
+    }
+
+    /// Re-striking a key that's ringing under the pedal ends the ring at
+    /// the re-strike (piano behaviour), and the new instance then rings to
+    /// the pedal lift.
+    #[test]
+    fn restrike_under_pedal_ends_the_ringing_note() {
+        let bytes = smf_of(&[
+            (0, 0, cc(64, 127)),
+            (0, 0, on(60, 100)),
+            (240, 0, off(60)),  // rings on under pedal
+            (240, 0, on(60, 90)), // re-strike at beat 1 ends the ring
+            (240, 0, off(60)),  // rings again
+            (240, 0, cc(64, 0)), // pedal lifts at beat 2
+        ]);
+        let imported = parse(&bytes).expect("parse");
+        let mut notes = imported.tracks[0].notes.clone();
+        notes.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
+        assert_eq!(notes.len(), 2);
+        assert!((notes[0].start - 0.0).abs() < 1e-9);
+        assert!((notes[0].length - 1.0).abs() < 1e-9, "first ring ends at the re-strike");
+        assert!((notes[1].start - 1.0).abs() < 1e-9);
+        assert!((notes[1].length - 1.0).abs() < 1e-9, "second ring ends at pedal lift");
+    }
+
+    /// The pedal is per MIDI channel: channel 1's pedal must not extend a
+    /// channel 0 note. A pedal that never lifts closes at track end.
+    #[test]
+    fn pedal_is_per_channel_and_unlifted_pedal_closes_at_track_end() {
+        let bytes = smf_of(&[
+            (0, 1, cc(64, 127)),   // pedal down on ch1 only
+            (0, 0, on(60, 100)),
+            (240, 0, off(60)),     // ch0 note: normal release
+            (0, 1, on(64, 100)),
+            (240, 1, off(64)),     // ch1 note rings under ch1 pedal...
+            (480, 1, on(65, 80)),  // ...track continues to tick 960
+            (0, 1, off(65)),
+        ]);
+        let imported = parse(&bytes).expect("parse");
+        let mut notes = imported.tracks[0].notes.clone();
+        notes.sort_by_key(|n| n.key);
+        assert_eq!(notes.len(), 3);
+        assert!((notes[0].length - 0.5).abs() < 1e-9, "ch0 note must NOT be extended by ch1's pedal");
+        assert!((notes[1].length - (960.0 - 240.0) / 480.0).abs() < 1e-9, "ch1 ring closes at track end");
     }
 
     #[test]
