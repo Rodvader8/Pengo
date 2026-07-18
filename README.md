@@ -111,7 +111,7 @@ Always visible along the bottom:
 
 Create devices from the **CREATE** menu in the Rack toolbar; the **FILE** menu beside it (New/Open/Save/Save As/Export Mix/Export Stems/Export MIDI/Import MIDI) mirrors the keyboard shortcuts. Instruments are automatically connected to the first free Main Mixer channel and receive a sequencer track. Right-click a device's faceplate to delete it. Click a faceplate to give the device **Master Keyboard Input** (orange outline) - notes from your computer keyboard go to it. Any patch/drumset/project/export failure, or a sample that won't load, pops a native error dialog rather than only printing to the terminal.
 
-Every device has a small **▾/▸ fold arrow** near its top-right corner - click it to collapse a large panel (Multi Sampler, Drum Sampler, Dr. Octo Rex, Plugin Host, ...) down to a 1U strip showing just its name and patch display, or click again (▸) to unfold it. Folding only hides the front control panel - rear jacks and cables stay exactly as they were, so folding a device never breaks its routing. The fold state persists in projects.
+Every device has a small **▾/▸ fold arrow** near its top-right corner - click it to collapse a large panel (Multi Sampler, Drum Sampler, Octo Slicer, Plugin Host, ...) down to a 1U strip showing just its name and patch display, or click again (▸) to unfold it. Folding only hides the front control panel - rear jacks and cables stay exactly as they were, so folding a device never breaks its routing. The fold state persists in projects.
 
 ### The rear of the rack
 
@@ -125,13 +125,13 @@ Press **Tab** (or the FRONT/REAR button) to flip the rack. Every device shows it
 | **Sampler** | NN-19-style pitched sample playback: load one audio file, set the root key, play it across the keyboard. Waveform display, ADSR, lowpass filter, 8 voices, 3 round-robin sample slots (consecutive notes cycle through loaded alternates) |
 | **Multi Sampler** | NN-XT-style zone engine: up to 16 zones, each with its own sample, key range, root key, velocity range, gain and 2 round-robin alternates (consecutive hits cycle the zone's loaded samples). A note plays every matching zone, so multisampled instruments (a piano sampled every few keys) and velocity layers (soft/hard samples on the same keys) both work, and combine. Global ADSR, filter and level. Patches store paths to your own audio files rather than embedding them, so map your own library and save a patch the same way (right-click → Save Patch) |
 | **Drum Sampler** | 8 one-shot sample channels from your own library, each with 2 round-robin alternates (consecutive hits cycle through loaded takes, NN-XT style). Per channel: level, pitch (±12 st), decay, choke group (open/closed hats cut each other). 32-step pattern sequencer with 1/16 or 1/32 resolution and adjustable pattern length (1-32 steps) for odd meters |
-| **Dr. Rex** | Loop slicer: load one loop, it's auto-chopped into slices by onset detection (SENS controls how many). Slices map upward from ROOT, one per key - a key selects *which slice* plays, not its pitch (PITCH transposes the whole loop). The key one semitone below ROOT retriggers the whole loop; with SYNC on it's time-stretched to LEN beats at the song tempo with pitch preserved (WSOLA), off it plays back at its natural length. Filter + level, waveform display with slice markers. **MANUAL** mode lets you edit slices by hand - click the waveform to add a marker, drag to move it, right-click to remove it; **DETECT** re-seeds from auto-detection at the current SENS |
-| **Dr. Octo Rex** | 8 independent REX loops in one device - load a different loop per slot, then pick which one is **ACTIVE** for new triggers (a per-loop numbered button). Slicing, ROOT/PITCH, filter, and the ROOT-1 whole-loop SYNC trigger all work exactly like Dr. Rex, per loop. Switching ACTIVE only affects *new* triggers - a slice or whole-loop that's already playing keeps going even if you switch to another loop or its own loop rings out independently, so you can leave a loop stretching while you play slices from a different one. Each loop also has its own SENS and a LVL trim |
+| **Loop Slicer** | Loop slicer: load one loop, it's auto-chopped into slices by onset detection (SENS controls how many). Slices map upward from ROOT, one per key - a key selects *which slice* plays, not its pitch (PITCH transposes the whole loop). The key one semitone below ROOT retriggers the whole loop; with SYNC on it's time-stretched to LEN beats at the song tempo with pitch preserved (WSOLA), off it plays back at its natural length. Filter + level, waveform display with slice markers. **MANUAL** mode lets you edit slices by hand - click the waveform to add a marker, drag to move it, right-click to remove it; **DETECT** re-seeds from auto-detection at the current SENS |
+| **Octo Slicer** | 8 independent loops in one device - load a different loop per slot, then pick which one is **ACTIVE** for new triggers (a per-loop numbered button). Slicing, ROOT/PITCH, filter, and the ROOT-1 whole-loop SYNC trigger all work exactly like Loop Slicer, per loop. Switching ACTIVE only affects *new* triggers - a slice or whole-loop that's already playing keeps going even if you switch to another loop or its own loop rings out independently, so you can leave a loop stretching while you play slices from a different one. Each loop also has its own SENS and a LVL trim |
 | **Plugin Host (VST3)** | Loads a VST3 instrument from `~/.vst3` or `/usr/lib/vst3`. Generic knob panel generated from the plugin's parameters; notes, velocity, tempo and transport state are forwarded. Plugin choice and knob settings persist in projects |
 | **Drum Machine** | 4 synthesized channels (kick/snare/hat/clap - no samples needed) with a 16-step sequencer |
 | **Tone Generator** | Simple sine/saw test source, useful for checking signal chains |
 
-Every instrument above also has a rear **SEQ CV + SEQ GATE** input pair - Reason's own "Sequencer Control" jack. Cable a CV/gate source (e.g. Matrix Pattern Sequencer) in and it triggers notes exactly like the keyboard/piano roll would, alongside normal play. This is the groundwork for Players (arpeggiators, chord tools, note echo) - see *Current limitations*.
+Every instrument above also has a rear **SEQ CV + SEQ GATE** input pair - Reason's own "Sequencer Control" jack. Cable a CV/gate source (e.g. Step Sequencer) in and it triggers notes exactly like the keyboard/piano roll would, alongside normal play. This is the groundwork for Players (arpeggiators, chord tools, note echo) - see *Current limitations*.
 
 ### Effects
 
@@ -149,9 +149,9 @@ Every instrument above also has a rear **SEQ CV + SEQ GATE** input pair - Reason
 | **Line Mixer 6:2** | Six stereo channels with level/pan/mute and a master - for submixing inside the rack. Stereo LED meter on its own output |
 | **Line Mixer 12:2** | Line Mixer 6:2's bigger sibling - twelve channels, level as a sliding fader (Reason's own mixer convention) instead of a knob, same pan/mute/master. Stereo LED meter on its own output |
 | **Gain Tool** | Simple stereo gain |
-| **Pulsar** | Dual LFO - two independent modulation sources (sine/triangle/square/random sample-&-hold, free-running Hz or tempo-synced), each on its own CV output. No audio ports; cable a CV output into a compatible CV input (e.g. Tone Generator's PITCH CV) |
-| **Spider CV Merger & Splitter** | Pure CV routing, no processing: 2 MERGE sections (sum 4 CV inputs into 1) and 2 SPLIT sections (duplicate 1 CV input to 4 outputs). No params, no audio ports |
-| **Matrix Pattern Sequencer** | 16-step CV/gate sequencer - click/drag a step to set its value (turns it on), right-click to turn it off. CV OUT holds each on step's value (bipolar); GATE OUT pulses high for a settable fraction of the step. Outputs curve + gate only (not notes - see Current limitations for why), fixed 1/16-note step rate |
+| **Dual LFO** | Two independent modulation sources (sine/triangle/square/random sample-&-hold, free-running Hz or tempo-synced), each on its own CV output. No audio ports; cable a CV output into a compatible CV input (e.g. Tone Generator's PITCH CV) |
+| **CV Merger & Splitter** | Pure CV routing, no processing: 2 MERGE sections (sum 4 CV inputs into 1) and 2 SPLIT sections (duplicate 1 CV input to 4 outputs). No params, no audio ports |
+| **Step Sequencer** | 16-step CV/gate sequencer - click/drag a step to set its value (turns it on), right-click to turn it off. CV OUT holds each on step's value (bipolar); GATE OUT pulses high for a settable fraction of the step. Outputs curve + gate only (not notes - see Current limitations for why), fixed 1/16-note step rate |
 
 All knobs: **drag vertically** to turn, **double-click** to reset to default.
 
@@ -165,7 +165,7 @@ Drum devices additionally offer **Save Drumset... / Load Drumset...** (`.orkit`)
 
 ### Loading samples
 
-Sampler, Multi Sampler, Drum Sampler and Dr. Rex slots show a **LOAD...** button (light brushed-metal fill, right-click clears). Supported formats: WAV, AIFF, MP3, FLAC, OGG. Projects store file *paths* (like Reason patches) - the audio is reloaded from disk when a project opens, so keep your library folders in place.
+Sampler, Multi Sampler, Drum Sampler and Loop Slicer slots show a **LOAD...** button (light brushed-metal fill, right-click clears). Supported formats: WAV, AIFF, MP3, FLAC, OGG. Projects store file *paths* (like Reason patches) - the audio is reloaded from disk when a project opens, so keep your library folders in place.
 
 ---
 
@@ -175,7 +175,7 @@ Sampler, Multi Sampler, Drum Sampler and Dr. Rex slots show a **LOAD...** button
 
 Every playable device automatically gets a track (delete the device, the track goes too). Click a track header to give its device keyboard input.
 
-Each track header also has a **CV** toggle. Off (default): notes reach the instrument directly, fully polyphonic - nothing about existing projects changes. On: notes are delivered as a single CV (pitch) + Gate (on/off) signal into the instrument's rear SEQ CV/GATE input instead - the same connection Matrix Pattern Sequencer or a future Player would use. This is inherently **monophonic** (one CV/Gate pair can only hold one note at a time, same as real analog gear) - turn it on to route a track through a Player once one exists, or to experiment with the mechanism today using Matrix as a stand-in. If the target instrument's SEQ CV/GATE input is already cabled to something else, that cable wins and the track's notes are simply not delivered to it.
+Each track header also has a **CV** toggle. Off (default): notes reach the instrument directly, fully polyphonic - nothing about existing projects changes. On: notes are delivered as a single CV (pitch) + Gate (on/off) signal into the instrument's rear SEQ CV/GATE input instead - the same connection Step Sequencer or a future Player would use. This is inherently **monophonic** (one CV/Gate pair can only hold one note at a time, same as real analog gear) - turn it on to route a track through a Player once one exists, or to experiment with the mechanism today using the Step Sequencer as a stand-in. If the target instrument's SEQ CV/GATE input is already cabled to something else, that cable wins and the track's notes are simply not delivered to it.
 
 In the **arrange area**:
 
@@ -232,7 +232,7 @@ Two octaves, laid out like a piano:
  notes:       C3............  C4..............C5
 ```
 
-Drum devices also audition from keys (Drum Sampler channels sit on C2-G2; Drum Machine pads on C2/D2/F#2/D#2). Notes route to whichever device holds Master Keyboard Input. Dr. Rex is the exception to "key = pitch": ROOT..ROOT+N-1 each select a *slice*, and ROOT-1 retriggers the whole loop.
+Drum devices also audition from keys (Drum Sampler channels sit on C2-G2; Drum Machine pads on C2/D2/F#2/D#2). Notes route to whichever device holds Master Keyboard Input. Loop Slicer is the exception to "key = pitch": ROOT..ROOT+N-1 each select a *slice*, and ROOT-1 retriggers the whole loop.
 
 ### Hardware MIDI input
 
@@ -246,7 +246,7 @@ A physical MIDI keyboard works the same way - notes go to whichever device holds
 - All of the above are also on the Rack's **FILE** menu, next to CREATE
 - **WAV export** (Ctrl+E) bounces the whole song offline - all devices, effects, drum patterns and mixer settings - to a 16-bit stereo WAV, with a 2-second tail for reverbs to ring out. The render length covers your clips or the loop region, whichever is longer
 - **Stem export** (Ctrl+Shift+E) writes the mix *plus* one WAV per connected mixer channel in a single render pass, named after the feeding device (`song - CH1 Poly Synth 1.wav`, ...). Stems are post-fader/pan/mute but pre-master - the standard convention for mixing elsewhere
-- **MIDI export** writes the piano-roll note data (not audio) as a Standard MIDI File, so a part can be reused in another DAW or sampler. **Export MIDI - Song** (Ctrl+M) writes every track with notes as one multi-track `.mid` file, each track named after its device. **Export MIDI - Selected Track** (Ctrl+Shift+M) exports just the track holding Master Keyboard Input (click a faceplate to select it) as a 2-track file (tempo + notes). Note keys export as plain MIDI note numbers even for slice-selector devices (Dr. Rex/Octo Rex, Drum Sampler/Machine) - the most faithful translation of what the piano roll already treats them as
+- **MIDI export** writes the piano-roll note data (not audio) as a Standard MIDI File, so a part can be reused in another DAW or sampler. **Export MIDI - Song** (Ctrl+M) writes every track with notes as one multi-track `.mid` file, each track named after its device. **Export MIDI - Selected Track** (Ctrl+Shift+M) exports just the track holding Master Keyboard Input (click a faceplate to select it) as a 2-track file (tempo + notes). Note keys export as plain MIDI note numbers even for slice-selector devices (Loop Slicer/Octo Slicer, Drum Sampler/Machine) - the most faithful translation of what the piano roll already treats them as
 - **MIDI import** (Ctrl+I) opens a `.mid` file and shows every track it found (name + note count) so you can pick a **device kind** for each one (or Skip it) and optionally **Load Patch...** a matching `.orpt` before anything is created - nothing happens until you click Import. Each imported track becomes a new device + track with one clip holding that track's notes, snapped to whole bars. The file's tempo/time signature (if present) can optionally be applied to the project too, each behind its own checkbox
 - Older project files remain loadable as the app grows (new device parameters are padded with defaults on load)
 
@@ -323,8 +323,8 @@ Honest list of what's not there yet:
 - **VST3 plugin GUIs are not embedded** - plugins get a generic knob panel (first 64 parameters). GUI embedding is a possible future phase
 - **No audio-track recording** - Pengo sequences instruments; it doesn't record microphones
 - Rack cable edits briefly reload any VST3 plugin in the rack (settings survive)
-- **No Players yet** (arpeggiators, chord/scale tools, note echo) - the full delivery path exists now (every instrument has the SEQ CV/GATE input, and a track's own notes can flow through it via the per-track **CV** toggle - see *Sequencer* below), but no actual Player device is built to sit in that cable yet. Cable-testable today with Matrix Pattern Sequencer as a stand-in source
-- **Dr. Octo Rex has no manual slice editing** - Dr. Rex does (MANUAL/DETECT); Octo Rex is still sensitivity-driven auto-detection only
+- **No Players yet** (arpeggiators, chord/scale tools, note echo) - the full delivery path exists now (every instrument has the SEQ CV/GATE input, and a track's own notes can flow through it via the per-track **CV** toggle - see *Sequencer* below), but no actual Player device is built to sit in that cable yet. Cable-testable today with Step Sequencer as a stand-in source
+- **Octo Slicer has no manual slice editing** - Loop Slicer does (MANUAL/DETECT); Octo Slicer is still sensitivity-driven auto-detection only
 - No gain-reduction meter on the Compressor - today's per-device meters (Hardware Interface, Line Mixer 6:2/12:2) are each wired individually rather than through a generic mechanism any device can opt into
 
 ## A note on legality and content

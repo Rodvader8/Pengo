@@ -106,8 +106,8 @@ pub fn name(kind: DeviceKind) -> &'static str {
         DeviceKind::Sampler => "Sampler",
         DeviceKind::MultiSampler => "Multi Sampler",
         DeviceKind::DrumSampler => "Drum Sampler",
-        DeviceKind::Rex => "Dr. Rex",
-        DeviceKind::OctoRex => "Dr. Octo Rex",
+        DeviceKind::Rex => "Loop Slicer",
+        DeviceKind::OctoRex => "Octo Slicer",
         DeviceKind::PluginHost => "Plugin Host (VST3)",
         DeviceKind::DrumMachine => "Drum Machine",
         DeviceKind::ToneGen => "Tone Generator",
@@ -118,9 +118,9 @@ pub fn name(kind: DeviceKind) -> &'static str {
         DeviceKind::LineMixer => "Line Mixer 6:2",
         DeviceKind::LineMixer12 => "Line Mixer 12:2",
         DeviceKind::GainTool => "Gain Tool",
-        DeviceKind::Pulsar => "Pulsar",
-        DeviceKind::SpiderCv => "Spider CV Merger & Splitter",
-        DeviceKind::Matrix => "Matrix Pattern Sequencer",
+        DeviceKind::Pulsar => "Dual LFO",
+        DeviceKind::SpiderCv => "CV Merger & Splitter",
+        DeviceKind::Matrix => "Step Sequencer",
     }
 }
 
