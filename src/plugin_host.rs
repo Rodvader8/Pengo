@@ -320,8 +320,28 @@ pub fn load(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Serializes the plugin-loading tests: concurrent load/drop of
+    /// different real plugins across test threads has produced crashes
+    /// inside plugin code (seen once with sfizz + Surge XT in parallel).
+    /// Every test that loads a plugin takes this first.
+    static PLUGIN_TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) fn plugin_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        PLUGIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The reference instrument for state tests: Surge XT when installed
+    /// (its params round-trip through state blobs; not every plugin
+    /// restores every exposed param from state - sfizz's CC params don't),
+    /// else whatever instrument is first.
+    fn reference_instrument(plugins: &[PluginChoice]) -> Option<&PluginChoice> {
+        plugins
+            .iter()
+            .find(|p| p.is_instrument && p.name.contains("Surge XT"))
+            .or_else(|| plugins.iter().find(|p| p.is_instrument))
+    }
 
     /// The whole project-save/open cycle at the model level: capture into a
     /// RackDevice (same calls app::capture_plugin_states makes), serialize
@@ -330,8 +350,9 @@ mod tests {
     /// path with the deserialized blob and confirm the state came back.
     #[test]
     fn project_cycle_restores_plugin_state() {
+        let _guard = plugin_test_guard();
         let plugins = discovered();
-        let Some(choice) = plugins.iter().find(|p| p.is_instrument) else {
+        let Some(choice) = reference_instrument(&plugins) else {
             eprintln!("SKIP: no VST3 instrument installed");
             return;
         };
@@ -388,6 +409,7 @@ mod tests {
     /// whichever plugin happens to be "first".
     #[test]
     fn every_discovered_instrument_loads() {
+        let _guard = plugin_test_guard();
         let plugins = discovered();
         if plugins.is_empty() {
             eprintln!("SKIP: no VST3 plugins installed");
@@ -414,8 +436,9 @@ mod tests {
     /// confirm the plugin comes back with the captured value.
     #[test]
     fn state_blob_survives_a_fresh_load() {
+        let _guard = plugin_test_guard();
         let plugins = discovered();
-        let Some(choice) = plugins.iter().find(|p| p.is_instrument) else {
+        let Some(choice) = reference_instrument(&plugins) else {
             eprintln!("SKIP: no VST3 instrument installed");
             return;
         };
@@ -450,6 +473,7 @@ mod tests {
     /// Skips (passing) when no .vst3 is installed on the machine.
     #[test]
     fn load_and_render_first_instrument() {
+        let _guard = plugin_test_guard();
         let plugins = discovered();
         let Some(choice) = plugins.iter().find(|p| p.is_instrument).or(plugins.first())
         else {

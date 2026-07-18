@@ -286,6 +286,7 @@ mod tests {
     #[test]
     #[ignore = "opens a plugin editor window on screen"]
     fn editor_open_pump_close_smoke() {
+        let _guard = crate::plugin_host::tests::plugin_test_guard();
         let plugins = crate::plugin_host::discovered();
         let Some(choice) = plugins.iter().find(|p| p.is_instrument) else {
             eprintln!("SKIP: no VST3 instrument installed");
