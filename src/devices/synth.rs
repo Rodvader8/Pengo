@@ -329,6 +329,12 @@ pub struct Dsp {
     /// note even if CV has drifted since).
     seq_gate_on: bool,
     seq_gate_note: u8,
+    /// Live pitch bend in semitones (bipolar, 0 = center) and mod-wheel
+    /// position 0..1 - performance state, not params: never saved, reset
+    /// with the DSP. Mod wheel adds vibrato (up to ±50 cents at the LFO's
+    /// set rate) on top of the panel's own LFO->pitch depth.
+    bend: f32,
+    mod_wheel: f32,
 }
 
 impl Dsp {
@@ -354,6 +360,8 @@ impl Dsp {
             held_len: 0,
             seq_gate_on: false,
             seq_gate_note: 0,
+            bend: 0.0,
+            mod_wheel: 0.0,
         }
     }
 
@@ -409,6 +417,16 @@ impl DeviceDsp for Dsp {
             // Mirror the new play mode back to the old mono flag so other parts
             // of the app that still inspect param 15 keep working.
             self.params[15] = if value >= 0.5 { 1.0 } else { 0.0 };
+        }
+    }
+
+    fn pitch_bend(&mut self, semitones: f32) {
+        self.bend = semitones;
+    }
+
+    fn control(&mut self, cc: u8, value: f32) {
+        if cc == 1 {
+            self.mod_wheel = value.clamp(0.0, 1.0);
         }
     }
 
@@ -543,7 +561,11 @@ impl DeviceDsp for Dsp {
                 self.lfo_phase -= 1.0;
             }
             let lfo = (self.lfo_phase * std::f64::consts::TAU).sin();
-            let pitch_lfo_mult = 2f64.powf(lfo * lfo_pitch * 100.0 / 1200.0);
+            // Panel LFO->pitch depth (up to ±100 cents) plus mod-wheel
+            // vibrato (up to ±50 cents) share the LFO; pitch bend adds a
+            // static offset in semitones on top.
+            let vibrato_cents = lfo * (lfo_pitch * 100.0 + self.mod_wheel as f64 * 50.0);
+            let pitch_lfo_mult = 2f64.powf(vibrato_cents / 1200.0 + self.bend as f64 / 12.0);
 
             let mut sum = 0.0f32;
             for v in self.voices.iter_mut() {
@@ -603,6 +625,97 @@ mod tests {
 
     fn ctx() -> ProcessCtx {
         ProcessCtx { sample_rate: 44100.0, tempo_bpm: 120.0, playing: true, start_beats: 0.0 }
+    }
+
+    /// Renders `blocks` x 512 frames and estimates the fundamental from
+    /// rising zero crossings on the left channel.
+    fn measured_freq(dsp: &mut Dsp, blocks: usize) -> f64 {
+        let frames = 512;
+        let inputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        let mut rising = 0usize;
+        let mut last = 0.0f32;
+        for _ in 0..blocks {
+            let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+            dsp.process(&inputs, &mut outputs, frames, &ctx());
+            for &s in &outputs[0][..frames] {
+                if last <= 0.0 && s > 0.0 {
+                    rising += 1;
+                }
+                last = s;
+            }
+        }
+        rising as f64 / (blocks * frames) as f64 * 44100.0
+    }
+
+    /// A sine-configured patch with the LFO and chorus out of the way, so
+    /// zero-crossing pitch estimates are clean.
+    fn plain_sine_params() -> Vec<f32> {
+        let mut p = default_params();
+        p[0] = 2.0; // osc1 sine
+        p[21] = 0.0; // osc1 only
+        p[1] = 15000.0; // filter wide open
+        p[3] = 0.0; // no filter env
+        p[6] = 0.001; // instant attack
+        p[8] = 1.0; // full sustain
+        p[22] = 5.0; // lfo rate (harmless while depths are 0)
+        p[23] = 0.0; // no panel vibrato
+        p[25] = 0.0; // no chorus
+        p
+    }
+
+    #[test]
+    fn pitch_bend_shifts_the_fundamental_and_recenters() {
+        let mut dsp = Dsp::new(&plain_sine_params(), 44100.0);
+        dsp.note_on(69, 1.0); // A4 = 440 Hz
+        let _ = measured_freq(&mut dsp, 4); // settle attack/glide
+        let base = measured_freq(&mut dsp, 16);
+        assert!((base - 440.0).abs() < 8.0, "baseline {base} != ~440");
+
+        dsp.pitch_bend(2.0); // full wheel up at the +-2 range
+        let _ = measured_freq(&mut dsp, 2);
+        let bent = measured_freq(&mut dsp, 16);
+        let expected = 440.0 * 2f64.powf(2.0 / 12.0);
+        assert!(
+            (bent - expected).abs() < 10.0,
+            "bent {bent} != ~{expected} (+2 semitones)"
+        );
+
+        dsp.pitch_bend(0.0);
+        let _ = measured_freq(&mut dsp, 2);
+        let back = measured_freq(&mut dsp, 16);
+        assert!((back - 440.0).abs() < 8.0, "recentered {back} != ~440");
+    }
+
+    #[test]
+    fn mod_wheel_adds_vibrato_that_zero_wheel_does_not_have() {
+        let params = plain_sine_params();
+        let mut plain = Dsp::new(&params, 44100.0);
+        let mut wheeled = Dsp::new(&params, 44100.0);
+        plain.note_on(69, 1.0);
+        wheeled.note_on(69, 1.0);
+        wheeled.control(1, 1.0);
+
+        let frames = 512;
+        let inputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        let mut differs = false;
+        for _ in 0..8 {
+            let mut out_a = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+            let mut out_b = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+            plain.process(&inputs, &mut out_a, frames, &ctx());
+            wheeled.process(&inputs, &mut out_b, frames, &ctx());
+            if out_a[0]
+                .iter()
+                .zip(out_b[0].iter())
+                .any(|(a, b)| (a - b).abs() > 1e-4)
+            {
+                differs = true;
+            }
+        }
+        assert!(differs, "full mod wheel must audibly modulate pitch vs an untouched wheel");
+        // And an unrelated CC must not engage it.
+        let mut cc_other = Dsp::new(&params, 44100.0);
+        cc_other.control(7, 1.0);
+        assert!((cc_other.mod_wheel - 0.0).abs() < 1e-9);
     }
 
     #[test]

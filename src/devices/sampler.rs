@@ -175,6 +175,8 @@ pub struct Dsp {
     level: Smoothed,
     seq_gate_on: bool,
     seq_gate_note: u8,
+    /// Live pitch bend in semitones (performance state, not a param).
+    bend: f32,
 }
 
 impl Dsp {
@@ -190,11 +192,16 @@ impl Dsp {
             level: Smoothed::new(p[7]),
             seq_gate_on: false,
             seq_gate_note: 0,
+            bend: 0.0,
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn pitch_bend(&mut self, semitones: f32) {
+        self.bend = semitones;
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index < 8 {
             self.params[index] = value;
@@ -283,8 +290,9 @@ impl DeviceDsp for Dsp {
             };
             let end = sample.frames() as f64;
             let stereo = sample.channels.len() > 1;
-            let rate =
-                2f64.powf((v.note as f64 - root as f64) / 12.0) * sample.sample_rate / sr;
+            let rate = 2f64.powf((v.note as f64 - root as f64 + self.bend as f64) / 12.0)
+                * sample.sample_rate
+                / sr;
             for i in 0..frames {
                 if v.pos >= end {
                     v.env.stage = EnvStage::Idle;
@@ -335,6 +343,33 @@ mod tests {
             let v = dsp.voices.iter().max_by_key(|v| v.age).unwrap();
             assert_eq!(v.slot, expected);
         }
+    }
+
+    #[test]
+    fn pitch_bend_speeds_up_playback_rate() {
+        let ctx = ProcessCtx { sample_rate: 44100.0, tempo_bpm: 120.0, playing: true, start_beats: 0.0 };
+        let frames = 32;
+        let inputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+
+        // At the root note, rate is 1.0: 32 frames advance pos by ~32.
+        let mut plain = Dsp::new(&default_params(), [tone(0.5), None, None]);
+        plain.note_on(60, 1.0);
+        let mut out = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        plain.process(&inputs, &mut out, frames, &ctx);
+        let plain_pos = plain.voices.iter().map(|v| v.pos).fold(0.0, f64::max);
+
+        // +12 semitones of bend doubles the rate.
+        let mut bent = Dsp::new(&default_params(), [tone(0.5), None, None]);
+        bent.note_on(60, 1.0);
+        bent.pitch_bend(12.0);
+        let mut out = vec![vec![0.0f32; frames], vec![0.0f32; frames]];
+        bent.process(&inputs, &mut out, frames, &ctx);
+        let bent_pos = bent.voices.iter().map(|v| v.pos).fold(0.0, f64::max);
+
+        assert!(
+            (bent_pos / plain_pos - 2.0).abs() < 0.1,
+            "bend +12 should double the playback rate (plain {plain_pos}, bent {bent_pos})"
+        );
     }
 
     #[test]

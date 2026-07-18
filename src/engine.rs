@@ -35,6 +35,17 @@ pub enum Command {
         device: DeviceId,
         note: u8,
     },
+    /// Live pitch bend for a device, in semitones (bipolar, 0 = center).
+    PitchBend {
+        device: DeviceId,
+        semitones: f32,
+    },
+    /// Live MIDI controller for a device (value normalized 0..1).
+    Control {
+        device: DeviceId,
+        cc: u8,
+        value: f32,
+    },
     /// Main Mixer strip control. `channel` MIXER_CHANNELS = master.
     /// param: 0 level, 1 pan, 2 mute, 3 solo.
     SetMixer {
@@ -418,6 +429,20 @@ impl AudioState {
                         && let Some(node) = graph.nodes.iter_mut().find(|n| n.id == device)
                     {
                         node.dsp.note_off(note);
+                    }
+                }
+                Command::PitchBend { device, semitones } => {
+                    if let Some(graph) = &mut self.graph
+                        && let Some(node) = graph.nodes.iter_mut().find(|n| n.id == device)
+                    {
+                        node.dsp.pitch_bend(semitones);
+                    }
+                }
+                Command::Control { device, cc, value } => {
+                    if let Some(graph) = &mut self.graph
+                        && let Some(node) = graph.nodes.iter_mut().find(|n| n.id == device)
+                    {
+                        node.dsp.control(cc, value);
                     }
                 }
                 Command::SetMixer {

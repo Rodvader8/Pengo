@@ -70,6 +70,15 @@ One device at a time holds **Master Keyboard Input** (orange outline). Click a d
 
 Pengo auto-connects to the first available MIDI input port on startup. The rack toolbar's **MIDI** button shows the connected port ("MIDI: none" if nothing's connected) - click it to see every currently available port and pick a different one, or Disconnect. A MIDI keyboard sends real velocity (0-127, scaled to 0.0-1.0), unlike the computer keyboard which is always fixed at full velocity - useful for dynamics when recording. Notes work identically to the computer keyboard otherwise: they go to whichever device holds Master Keyboard Input, and are recorded into a take the same way if the transport is playing and armed.
 
+Performance controls from the keyboard also work live:
+
+- **Pitch bend** - ±2 semitones (the universal keyboard default). Poly Synth, Sampler and Multi Sampler retune smoothly; the Plugin Host forwards the bend to the plugin, which applies its own configured range
+- **Mod wheel (CC1)** - adds vibrato on the Poly Synth (up to ±50 cents, at the LFO's RATE) on top of whatever the panel's LFO>PIT knob is doing; forwarded raw to VST3 plugins
+- **Sustain pedal (CC64)** - held for every instrument uniformly: releases are deferred until the pedal lifts, and re-striking a held key restarts it, like a real piano. Recorded takes capture the pedal-extended note lengths (matching how MIDI *import* bakes CC64)
+- **Any other CC** - forwarded to VST3 plugins as-is (so plugin-side MIDI-learn works); native devices ignore them
+
+Live bend/mod-wheel positions are performance state, not saved settings - they aren't recorded or stored in projects (automation lanes are a future milestone).
+
 ---
 
 ## 3. The Transport
@@ -570,7 +579,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params; a rare plugin may need the not-yet-implemented Linux IRunLoop host service to repaint) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Octo Slicer has no manual slice editing yet (Loop Slicer does) · no Players yet (arpeggiators, chord/scale tools) - the full CV/Gate delivery path exists now (every instrument's SEQ CV/GATE input, plus each track's **CV** toggle to route its own notes through it, monophonically), but no actual Player device is built to sit in that cable yet; live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · no gain-reduction meter on the Compressor · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input) and no CC/pitch-bend handling yet, notes only.
+No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params; a rare plugin may need the not-yet-implemented Linux IRunLoop host service to repaint) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Octo Slicer has no manual slice editing yet (Loop Slicer does) · no Players yet (arpeggiators, chord/scale tools) - the full CV/Gate delivery path exists now (every instrument's SEQ CV/GATE input, plus each track's **CV** toggle to route its own notes through it, monophonically), but no actual Player device is built to sit in that cable yet; live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · no gain-reduction meter on the Compressor · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored (no automation lanes yet).
 
 ---
 

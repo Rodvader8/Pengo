@@ -184,6 +184,8 @@ pub struct Dsp {
     level: Smoothed,
     seq_gate_on: bool,
     seq_gate_note: u8,
+    /// Live pitch bend in semitones (performance state, not a param).
+    bend: f32,
 }
 
 impl Dsp {
@@ -197,6 +199,7 @@ impl Dsp {
             level: Smoothed::new(params[GLOBAL + 6]),
             seq_gate_on: false,
             seq_gate_note: 0,
+            bend: 0.0,
         }
     }
 
@@ -226,6 +229,10 @@ impl Dsp {
 }
 
 impl DeviceDsp for Dsp {
+    fn pitch_bend(&mut self, semitones: f32) {
+        self.bend = semitones;
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if let Some(p) = self.params.get_mut(index) {
             *p = value;
@@ -318,7 +325,9 @@ impl DeviceDsp for Dsp {
             let base = v.zone * 6;
             let root = self.params[base + 2] as f64;
             let zone_gain = self.params[base + 5] * v.velocity;
-            let rate = 2f64.powf((v.note as f64 - root) / 12.0) * sample.sample_rate / sr;
+            let rate = 2f64.powf((v.note as f64 - root + self.bend as f64) / 12.0)
+                * sample.sample_rate
+                / sr;
             let end = sample.frames() as f64;
             let stereo = sample.channels.len() > 1;
 

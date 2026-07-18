@@ -372,6 +372,12 @@ pub trait DeviceDsp: Send {
     fn note_off(&mut self, _note: u8) {}
     /// Called when the transport stops - release everything held.
     fn all_notes_off(&mut self) {}
+    /// Live pitch bend in semitones (bipolar, 0 = center). Instruments
+    /// that can retune do; the default ignores it.
+    fn pitch_bend(&mut self, _semitones: f32) {}
+    /// Live MIDI controller, normalized 0..1 (cc 1 = mod wheel). The
+    /// Plugin Host forwards every cc; native devices pick what they use.
+    fn control(&mut self, _cc: u8, _value: f32) {}
     /// `inputs[p][0..frames]` are already filled (silent if unpatched);
     /// write `outputs[p][0..frames]`.
     fn process(

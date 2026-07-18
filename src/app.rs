@@ -78,6 +78,13 @@ pub struct PengoApp {
     /// when no hardware MIDI input is connected.
     midi_conn: Option<midir::MidiInputConnection<()>>,
     midi_rx: Option<mpsc::Receiver<crate::midi_input::MidiEvent>>,
+    /// Sustain pedal (CC64) state from hardware MIDI input. Handled here,
+    /// not in the DSPs: while down, note-offs are parked in
+    /// `pedal_held` (with the device they targeted, in case selection
+    /// changes mid-pedal) and delivered when the pedal lifts - uniform
+    /// across every instrument, plugins included.
+    midi_pedal: bool,
+    pedal_held: Vec<(DeviceId, u8)>,
     /// Display name of the connected port, for the toolbar's MIDI menu.
     midi_port_name: Option<String>,
 }
@@ -126,6 +133,8 @@ impl PengoApp {
             undo: crate::undo::UndoHistory::default(),
             midi_conn,
             midi_rx,
+            midi_pedal: false,
+            pedal_held: Vec::new(),
             midi_port_name,
         }
     }
@@ -154,6 +163,11 @@ impl PengoApp {
     /// background thread since the last frame and dispatches each one
     /// through the same path QWERTY notes use (`dispatch_note`) - real
     /// velocity included, unlike QWERTY which is fixed at 1.0.
+    /// Hardware pitch bend spans this many semitones each way - the
+    /// near-universal keyboard default. Also used by the Plugin Host DSP
+    /// to convert back to the 14-bit wire format plugins expect.
+    pub const BEND_RANGE_SEMITONES: f32 = 2.0;
+
     fn drain_midi_input(&mut self) {
         let Some(rx) = &self.midi_rx else {
             return;
@@ -162,10 +176,57 @@ impl PengoApp {
         for event in events {
             match event {
                 crate::midi_input::MidiEvent::NoteOn { note, velocity } => {
+                    // Re-striking a key that's ringing under the pedal:
+                    // the ring belongs to this press now, so un-park it
+                    // (its eventual release parks again if still down).
+                    self.pedal_held
+                        .retain(|&(dev, held)| !(held == note && Some(dev) == self.rack_ui.selected));
                     self.dispatch_note(note, velocity, true)
                 }
                 crate::midi_input::MidiEvent::NoteOff { note } => {
-                    self.dispatch_note(note, 0.0, false)
+                    if self.midi_pedal
+                        && let Some(selected) = self.rack_ui.selected
+                    {
+                        if !self.pedal_held.contains(&(selected, note)) {
+                            self.pedal_held.push((selected, note));
+                        }
+                    } else {
+                        self.dispatch_note(note, 0.0, false)
+                    }
+                }
+                crate::midi_input::MidiEvent::Control { cc: 64, value } => {
+                    self.midi_pedal = value >= 0.5;
+                    if !self.midi_pedal {
+                        // Pedal lifted: release everything it was holding.
+                        // Parked entries remember their own device, so a
+                        // selection change mid-pedal still releases into
+                        // the right instrument (recording-length capture
+                        // only applies to the still-selected device).
+                        for (device, note) in std::mem::take(&mut self.pedal_held) {
+                            if Some(device) == self.rack_ui.selected {
+                                self.dispatch_note(note, 0.0, false);
+                            } else if let Some(engine) = self.transport.engine_mut() {
+                                engine.send(engine::Command::NoteOff { device, note });
+                            }
+                        }
+                    }
+                }
+                crate::midi_input::MidiEvent::Control { cc, value } => {
+                    if let Some(selected) = self.rack_ui.selected
+                        && let Some(engine) = self.transport.engine_mut()
+                    {
+                        engine.send(engine::Command::Control { device: selected, cc, value });
+                    }
+                }
+                crate::midi_input::MidiEvent::PitchBend { value } => {
+                    if let Some(selected) = self.rack_ui.selected
+                        && let Some(engine) = self.transport.engine_mut()
+                    {
+                        engine.send(engine::Command::PitchBend {
+                            device: selected,
+                            semitones: value * Self::BEND_RANGE_SEMITONES,
+                        });
+                    }
                 }
             }
         }

@@ -7,29 +7,39 @@ use std::sync::mpsc;
 // plumbing needed, notes go through the exact same `Command::NoteOn/NoteOff`
 // path QWERTY already uses.
 
-/// A parsed Note On/Off from a hardware input. Anything else (CC, pitch
-/// bend, sysex, clock, ...) is dropped at parse time - nothing in Pengo
-/// consumes those yet.
+/// A parsed event from a hardware input: notes, controllers (mod wheel,
+/// sustain pedal, ...) and pitch bend. Sysex/clock/aftertouch are still
+/// dropped at parse time - nothing in Pengo consumes those.
 #[derive(Clone, Copy, Debug)]
 pub enum MidiEvent {
     NoteOn { note: u8, velocity: f32 },
     NoteOff { note: u8 },
+    /// Any MIDI CC, value normalized 0..1 (cc 1 = mod wheel, 64 = sustain).
+    Control { cc: u8, value: f32 },
+    /// Pitch bend, normalized -1..1 (0 = center; 14-bit under the hood).
+    PitchBend { value: f32 },
 }
 
 /// Parses one raw MIDI message. MIDI channel (the status byte's low
 /// nibble) is ignored - Pengo has a single "Master Keyboard Input" target,
-/// not a per-channel routing model, so which channel a note arrived on
+/// not a per-channel routing model, so which channel an event arrived on
 /// doesn't matter. A Note On with velocity 0 is a Note Off, the same
 /// convention `midi_import.rs` already uses for Standard MIDI Files.
-pub fn parse_note(bytes: &[u8]) -> Option<MidiEvent> {
-    let &[status, note, velocity] = bytes else {
+pub fn parse_event(bytes: &[u8]) -> Option<MidiEvent> {
+    let &[status, data1, data2] = bytes else {
         return None;
     };
     match status & 0xF0 {
-        0x90 if velocity > 0 => {
-            Some(MidiEvent::NoteOn { note, velocity: velocity as f32 / 127.0 })
+        0x90 if data2 > 0 => {
+            Some(MidiEvent::NoteOn { note: data1, velocity: data2 as f32 / 127.0 })
         }
-        0x90 | 0x80 => Some(MidiEvent::NoteOff { note }),
+        0x90 | 0x80 => Some(MidiEvent::NoteOff { note: data1 }),
+        0xB0 => Some(MidiEvent::Control { cc: data1, value: data2 as f32 / 127.0 }),
+        0xE0 => {
+            // 14-bit: data1 = LSB, data2 = MSB; 8192 is center.
+            let raw = ((data2 as i32) << 7) | data1 as i32;
+            Some(MidiEvent::PitchBend { value: (raw - 8192) as f32 / 8192.0 })
+        }
         _ => None,
     }
 }
@@ -81,7 +91,7 @@ pub fn connect(
             &port,
             "pengo-input",
             move |_timestamp_us, message, _| {
-                if let Some(event) = parse_note(message) {
+                if let Some(event) = parse_event(message) {
                     let _ = tx.send(event);
                 }
             },
@@ -97,11 +107,11 @@ mod tests {
 
     #[test]
     fn note_on_with_positive_velocity_scales_to_0_1() {
-        match parse_note(&[0x90, 60, 127]) {
+        match parse_event(&[0x90, 60, 127]) {
             Some(MidiEvent::NoteOn { note: 60, velocity }) => assert!((velocity - 1.0).abs() < 1e-6),
             other => panic!("expected NoteOn, got {other:?}"),
         }
-        match parse_note(&[0x93, 40, 64]) {
+        match parse_event(&[0x93, 40, 64]) {
             // Channel 4 - ignored, still a note.
             Some(MidiEvent::NoteOn { note: 40, velocity }) => {
                 assert!((velocity - 64.0 / 127.0).abs() < 1e-6)
@@ -112,7 +122,7 @@ mod tests {
 
     #[test]
     fn note_on_with_zero_velocity_is_a_note_off() {
-        match parse_note(&[0x90, 60, 0]) {
+        match parse_event(&[0x90, 60, 0]) {
             Some(MidiEvent::NoteOff { note: 60 }) => {}
             other => panic!("expected NoteOff, got {other:?}"),
         }
@@ -120,26 +130,52 @@ mod tests {
 
     #[test]
     fn explicit_note_off_status_is_a_note_off() {
-        match parse_note(&[0x80, 60, 64]) {
+        match parse_event(&[0x80, 60, 64]) {
             Some(MidiEvent::NoteOff { note: 60 }) => {}
             other => panic!("expected NoteOff, got {other:?}"),
         }
     }
 
     #[test]
-    fn non_note_messages_are_ignored() {
-        assert!(parse_note(&[0xB0, 7, 100]).is_none()); // CC
-        assert!(parse_note(&[0xE0, 0, 64]).is_none()); // pitch bend
-        assert!(parse_note(&[0xF8]).is_none()); // clock, wrong length
+    fn controller_and_pitch_bend_parse_normalized() {
+        match parse_event(&[0xB0, 1, 127]) {
+            Some(MidiEvent::Control { cc: 1, value }) => assert!((value - 1.0).abs() < 1e-6),
+            other => panic!("expected mod-wheel Control, got {other:?}"),
+        }
+        match parse_event(&[0xB2, 64, 100]) {
+            // Channel 3 - ignored, still the sustain CC.
+            Some(MidiEvent::Control { cc: 64, value }) => {
+                assert!((value - 100.0 / 127.0).abs() < 1e-6)
+            }
+            other => panic!("expected sustain Control, got {other:?}"),
+        }
+        match parse_event(&[0xE0, 0x00, 0x40]) {
+            Some(MidiEvent::PitchBend { value }) => assert!(value.abs() < 1e-6, "center = 0"),
+            other => panic!("expected centered PitchBend, got {other:?}"),
+        }
+        match parse_event(&[0xE0, 0x7F, 0x7F]) {
+            Some(MidiEvent::PitchBend { value }) => assert!(value > 0.99),
+            other => panic!("expected max PitchBend, got {other:?}"),
+        }
+        match parse_event(&[0xE0, 0x00, 0x00]) {
+            Some(MidiEvent::PitchBend { value }) => assert!((value + 1.0).abs() < 1e-6),
+            other => panic!("expected min PitchBend, got {other:?}"),
+        }
     }
 
-    /// End-to-end against the real ALSA sequencer, not just `parse_note`:
+    #[test]
+    fn unsupported_messages_are_ignored() {
+        assert!(parse_event(&[0xF8]).is_none()); // clock, wrong length
+        assert!(parse_event(&[0xD0, 64, 0]).is_none()); // channel aftertouch
+    }
+
+    /// End-to-end against the real ALSA sequencer, not just `parse_event`:
     /// opens a virtual MIDI output port (`midir::os::unix::VirtualOutput`,
     /// available on this dev machine without any physical hardware),
     /// connects `connect()` to it exactly as the rack toolbar's MIDI menu
     /// would, sends a real NoteOn then NoteOff, and confirms both arrive
     /// through the `mpsc` channel. This is the part unit-testing
-    /// `parse_note` alone can't cover: that `list_ports`/`connect` and the
+    /// `parse_event` alone can't cover: that `list_ports`/`connect` and the
     /// `midir` backend actually work in this environment.
     #[test]
     fn connects_to_a_real_virtual_port_and_receives_note_events() {

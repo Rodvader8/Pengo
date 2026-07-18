@@ -228,6 +228,29 @@ impl DeviceDsp for Dsp {
         }
     }
 
+    fn pitch_bend(&mut self, semitones: f32) {
+        if let Some(plugin) = &self.plugin
+            && let Ok(mut plugin) = plugin.try_lock()
+        {
+            // Back to 14-bit wire format at the app's ±2 semitone range.
+            let normalized = (semitones / crate::app::PengoApp::BEND_RANGE_SEMITONES).clamp(-1.0, 1.0);
+            let value = (8192.0 + normalized * 8191.0).round().clamp(0.0, 16383.0) as u16;
+            let _ = plugin.send_midi_event(vst3_host::MidiEvent::PitchBend {
+                channel: MidiChannel::Ch1,
+                value,
+            });
+        }
+    }
+
+    fn control(&mut self, cc: u8, value: f32) {
+        if let Some(plugin) = &self.plugin
+            && let Ok(mut plugin) = plugin.try_lock()
+        {
+            let value = (value.clamp(0.0, 1.0) * 127.0).round() as u8;
+            let _ = plugin.send_midi_cc(cc.min(127), value, MidiChannel::Ch1);
+        }
+    }
+
     fn process(
         &mut self,
         inputs: &[Vec<f32>],

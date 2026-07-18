@@ -38,7 +38,7 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 - **Console mixer** - 8 channel strips with faders, pan, mute/solo and live LED metering, plus a master section
 - **Any time signature** - 3/4, 5/4, 6/8, 7/8... the metronome, bar grid and clip snapping all follow
 - **Undo/redo** (Ctrl+Z / Ctrl+Shift+Z) for every rack, sequencer and mixer edit
-- **Hardware MIDI input** - auto-connects to your MIDI keyboard, real velocity included; switch ports from the rack toolbar
+- **Hardware MIDI input** - auto-connects to your MIDI keyboard: real velocity, pitch bend (±2 semitones), mod-wheel vibrato, and sustain pedal all work live; other CCs forward to VST3 plugins. Switch ports from the rack toolbar
 - **Project save/load** (`.orsn` JSON files) and **WAV export**
 
 ---
