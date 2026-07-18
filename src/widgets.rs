@@ -439,6 +439,40 @@ pub fn faceplate(
     ] {
         screw(painter, corner);
     }
+    // Maker's mark, bottom-right of every faceplate (clear of the screw):
+    // Orbitron SemiBold in cyan with a subtle purple glow. egui has no text
+    // blur, so the glow is the same string layered at 1px offsets in a
+    // low-alpha #b100fc before the #00dada pass on top.
+    {
+        let pos = rect.right_bottom() + vec2(-20.0, -3.0);
+        let font = egui::FontId::new(8.0, egui::FontFamily::Name("orbitron".into()));
+        let glow = Color32::from_rgba_unmultiplied(0xb1, 0x00, 0xfc, 40);
+        for offset in [
+            vec2(-1.0, 0.0),
+            vec2(1.0, 0.0),
+            vec2(0.0, -1.0),
+            vec2(0.0, 1.0),
+            vec2(-1.0, -1.0),
+            vec2(1.0, -1.0),
+            vec2(-1.0, 1.0),
+            vec2(1.0, 1.0),
+        ] {
+            painter.text(
+                pos + offset,
+                egui::Align2::RIGHT_BOTTOM,
+                "zeta-hybrid tech",
+                font.clone(),
+                glow,
+            );
+        }
+        painter.text(
+            pos,
+            egui::Align2::RIGHT_BOTTOM,
+            "zeta-hybrid tech",
+            font,
+            Color32::from_rgb(0x00, 0xda, 0xda),
+        );
+    }
     // Vertical device name on the left strip, Reason-style label plate.
     let label_rect = Rect::from_min_max(
         rect.left_top() + vec2(18.0, 8.0),
