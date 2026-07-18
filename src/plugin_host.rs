@@ -123,15 +123,134 @@ pub fn prune(alive: &[(DeviceId, Option<PathBuf>)]) {
     });
 }
 
+/// Drop every registry entry (project switch): the next compile loads fresh
+/// instances so the new project's saved state applies instead of whatever
+/// the previous project left in the live plugins. Close editors first.
+pub fn clear_all() {
+    state().lock().unwrap().instances.clear();
+}
+
+/// Drop one device's instance so the next compile loads it fresh (used when
+/// a patch brings a state blob and there is no live instance to apply it to).
+pub fn release(device: DeviceId) {
+    state().lock().unwrap().instances.remove(&device);
+}
+
+/// The live instance's full state as base64, for saving projects/patches.
+pub fn state_b64(device: DeviceId) -> Option<String> {
+    use base64::Engine as _;
+    let plugin = instance(device)?;
+    let plugin = plugin.lock().ok()?;
+    match plugin.save_state() {
+        Ok(bytes) => Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+        Err(err) => {
+            eprintln!("VST3 save_state failed: {err}");
+            None
+        }
+    }
+}
+
+/// Refresh a device's panel params from the live plugin (panel order), e.g.
+/// after a state blob was applied - the blob is authoritative, the params
+/// vec follows it so the generic panel and saved files stay truthful.
+pub fn refresh_params(device: DeviceId, params: &mut Vec<f32>) {
+    let Some(path) = state()
+        .lock()
+        .unwrap()
+        .instances
+        .get(&device)
+        .map(|(p, _)| p.clone())
+    else {
+        return;
+    };
+    let (Some(info), Some(plugin)) = (param_info(&path), instance(device)) else {
+        return;
+    };
+    let Ok(plugin) = plugin.lock() else { return };
+    for (i, p) in info.iter().enumerate() {
+        if let (Some(slot), Ok(value)) = (params.get_mut(i), plugin.get_parameter(p.id)) {
+            *slot = value as f32;
+        }
+    }
+}
+
+/// Apply a saved state blob to the live instance (processor, controller AND
+/// an open editor all follow), then refresh the panel params from it.
+/// `expected_path` guards against handing one plugin another plugin's blob
+/// (a patch can switch the device to a different .vst3). Returns false when
+/// there is no live instance for that path or the plugin refused the blob -
+/// the caller should `release` so the next compile loads fresh.
+pub fn apply_state_live(
+    device: DeviceId,
+    expected_path: &Path,
+    state_b64: &str,
+    params: &mut Vec<f32>,
+) -> bool {
+    use base64::Engine as _;
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(state_b64) else {
+        eprintln!("VST3 state blob is not valid base64");
+        return false;
+    };
+    let matches = state()
+        .lock()
+        .unwrap()
+        .instances
+        .get(&device)
+        .is_some_and(|(p, _)| p == expected_path);
+    if !matches {
+        return false;
+    }
+    let Some(plugin) = instance(device) else {
+        return false;
+    };
+    {
+        let Ok(mut plugin) = plugin.lock() else {
+            return false;
+        };
+        if let Err(err) = plugin.load_state(&bytes) {
+            eprintln!("VST3 load_state failed: {err}");
+            return false;
+        }
+    }
+    refresh_params(device, params);
+    true
+}
+
+/// Push panel params into the live instance (undo/redo restore: a reused
+/// instance keeps its state across recompiles, so restored param values
+/// must be written into it explicitly).
+pub fn push_params(device: DeviceId, params: &[f32]) {
+    let Some(path) = state()
+        .lock()
+        .unwrap()
+        .instances
+        .get(&device)
+        .map(|(p, _)| p.clone())
+    else {
+        return;
+    };
+    let (Some(info), Some(plugin)) = (param_info(&path), instance(device)) else {
+        return;
+    };
+    let Ok(mut plugin) = plugin.lock() else { return };
+    for (i, value) in params.iter().enumerate() {
+        if let Some(p) = info.get(i) {
+            let _ = plugin.set_parameter(p.id, *value as f64);
+        }
+    }
+}
+
 /// The instance for a device: reused if the device already runs this plugin,
 /// otherwise loaded and fully prepared (reconfigured to our sample rate,
-/// saved normalized params applied by panel order, processing started).
+/// saved normalized params applied by panel order, then the saved state
+/// blob - authoritative over params - and processing started).
 /// Caches parameter metadata for the generic panel as a side effect.
 pub fn load(
     device: DeviceId,
     path: &Path,
     sample_rate: f64,
     saved_params: &[f32],
+    saved_state_b64: Option<&str>,
 ) -> Option<Arc<Mutex<Plugin>>> {
     let mut state = state().lock().unwrap();
     if let Some((existing, plugin)) = state.instances.get(&device)
@@ -173,6 +292,17 @@ pub fn load(
             let _ = plugin.set_parameter(info.id, *value as f64);
         }
     }
+    if let Some(state_b64) = saved_state_b64 {
+        use base64::Engine as _;
+        match base64::engine::general_purpose::STANDARD.decode(state_b64) {
+            Ok(bytes) => {
+                if let Err(err) = plugin.load_state(&bytes) {
+                    eprintln!("VST3 load_state failed (params-only restore): {err}");
+                }
+            }
+            Err(err) => eprintln!("VST3 state blob decode failed: {err}"),
+        }
+    }
     state.params.insert(path.to_path_buf(), Arc::new(infos));
     state
         .has_editor
@@ -193,6 +323,100 @@ pub fn load(
 mod tests {
     use super::*;
 
+    /// The whole project-save/open cycle at the model level: capture into a
+    /// RackDevice (same calls app::capture_plugin_states makes), serialize
+    /// the device to JSON and back (what .orsn does), clear the registry
+    /// (what opening a project does), then load through the graph-compile
+    /// path with the deserialized blob and confirm the state came back.
+    #[test]
+    fn project_cycle_restores_plugin_state() {
+        let plugins = discovered();
+        let Some(choice) = plugins.iter().find(|p| p.is_instrument) else {
+            eprintln!("SKIP: no VST3 instrument installed");
+            return;
+        };
+        const DEV: DeviceId = 7002;
+        let plugin = load(DEV, &choice.path, 48000.0, &[], None).expect("plugin loads");
+        let info = param_info(&choice.path).expect("param info cached");
+        let probe = info.first().expect("plugin has parameters").id;
+        plugin.lock().unwrap().set_parameter(probe, 0.321).unwrap();
+        drop(plugin);
+
+        // Capture side (app::capture_plugin_states body).
+        let mut device = crate::graph::RackDevice {
+            id: DEV,
+            kind: crate::devices::DeviceKind::PluginHost,
+            params: vec![0.0; info.len()],
+            samples: vec![Some(choice.path.clone())],
+            revision: 0,
+            patch_name: None,
+            patch_dirty: false,
+            collapsed: false,
+            plugin_state: None,
+        };
+        device.plugin_state = state_b64(DEV);
+        refresh_params(DEV, &mut device.params);
+        assert!(device.plugin_state.is_some(), "blob captured");
+        assert!((device.params[0] - 0.321).abs() < 1e-3, "params refreshed");
+
+        // .orsn round-trip, then a project switch drops live instances.
+        let json = serde_json::to_string(&device).expect("serialize");
+        let restored: crate::graph::RackDevice = serde_json::from_str(&json).expect("parse");
+        clear_all();
+
+        // Open side: the compile path loads fresh with the saved blob.
+        let plugin = load(
+            restored.id,
+            restored.samples[0].as_ref().unwrap(),
+            48000.0,
+            &restored.params,
+            restored.plugin_state.as_deref(),
+        )
+        .expect("reload with blob");
+        let value = plugin.lock().unwrap().get_parameter(probe).expect("read");
+        assert!(
+            (value - 0.321).abs() < 1e-3,
+            "restored param {value}, expected 0.321"
+        );
+        release(DEV);
+    }
+
+    /// Full state round-trip: capture a blob with a known parameter value,
+    /// wreck the value, drop the instance, reload fresh with the blob and
+    /// confirm the plugin comes back with the captured value.
+    #[test]
+    fn state_blob_survives_a_fresh_load() {
+        let plugins = discovered();
+        let Some(choice) = plugins.iter().find(|p| p.is_instrument) else {
+            eprintln!("SKIP: no VST3 instrument installed");
+            return;
+        };
+        const DEV: DeviceId = 7001;
+        let plugin = load(DEV, &choice.path, 48000.0, &[], None).expect("plugin loads");
+        let info = param_info(&choice.path).expect("param info cached");
+        let probe = info.first().expect("plugin has parameters").id;
+
+        plugin
+            .lock()
+            .unwrap()
+            .set_parameter(probe, 0.123)
+            .expect("set probe param");
+        let blob = state_b64(DEV).expect("state captured");
+
+        // Wreck the value, then drop the instance entirely.
+        plugin.lock().unwrap().set_parameter(probe, 0.9).unwrap();
+        drop(plugin);
+        release(DEV);
+
+        let restored = load(DEV, &choice.path, 48000.0, &[], Some(&blob)).expect("reloads");
+        let value = restored.lock().unwrap().get_parameter(probe).expect("read back");
+        assert!(
+            (value - 0.123).abs() < 1e-3,
+            "restored param {value}, expected 0.123 from the blob"
+        );
+        release(DEV);
+    }
+
     /// End-to-end host verification: discovers installed plugins, loads the
     /// first instrument, plays a note and checks that audio comes out.
     /// Skips (passing) when no .vst3 is installed on the machine.
@@ -206,7 +430,7 @@ mod tests {
         };
         eprintln!("testing against: {} ({})", choice.name, choice.path.display());
 
-        let plugin = load(1, &choice.path, 48000.0, &[]).expect("plugin loads");
+        let plugin = load(1, &choice.path, 48000.0, &[], None).expect("plugin loads");
         let mut plugin = plugin.lock().unwrap();
         let info = param_info(&choice.path).expect("param info cached");
         eprintln!("parameters: {}", info.len());

@@ -390,6 +390,7 @@ pub fn make_dsp(
     id: crate::graph::DeviceId,
     params: &[f32],
     samples: &[Option<PathBuf>],
+    plugin_state: Option<&str>,
     cache: &mut SampleCache,
     sample_rate: f64,
 ) -> Box<dyn DeviceDsp> {
@@ -423,6 +424,7 @@ pub fn make_dsp(
             id,
             params,
             samples.first().and_then(|p| p.as_ref()),
+            plugin_state,
             sample_rate,
         )),
         DeviceKind::DrumMachine => Box::new(drums::Dsp::new(params)),

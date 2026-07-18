@@ -101,6 +101,9 @@ pub struct PatchRef<'a> {
     pub description: String,
     pub params: &'a [f32],
     pub samples: &'a [Option<std::path::PathBuf>],
+    /// Plugin Host only: the plugin's own state blob (base64), fetched from
+    /// the live instance at save time. See `RackDevice::plugin_state`.
+    pub plugin_state: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -117,6 +120,8 @@ pub struct Patch {
     pub params: Vec<f32>,
     #[serde(default)]
     pub samples: Vec<Option<std::path::PathBuf>>,
+    #[serde(default)]
+    pub plugin_state: Option<String>,
 }
 
 pub fn save_patch(device: &crate::graph::RackDevice, path: &Path) -> Result<(), String> {
@@ -128,6 +133,11 @@ pub fn save_patch(device: &crate::graph::RackDevice, path: &Path) -> Result<(), 
         description: String::new(),
         params: &device.params,
         samples: &device.samples,
+        // Ask the live plugin, not the device field - the field is only
+        // refreshed at save points, the instance is always current.
+        plugin_state: (device.kind == crate::devices::DeviceKind::PluginHost)
+            .then(|| crate::plugin_host::state_b64(device.id))
+            .flatten(),
     };
     let json = serde_json::to_string_pretty(&patch).map_err(|e| e.to_string())?;
     std::fs::write(path, json).map_err(|e| e.to_string())
@@ -164,6 +174,26 @@ pub fn apply_patch(device: &mut crate::graph::RackDevice, patch: Patch) -> Resul
     device
         .samples
         .resize(crate::devices::sample_slots(device.kind), None);
+    if device.kind == crate::devices::DeviceKind::PluginHost {
+        device.plugin_state = patch.plugin_state;
+        let path = device.samples.first().cloned().flatten();
+        match (&device.plugin_state, &path) {
+            // Applying to the live instance switches the sound immediately
+            // and an open editor follows; the recompile that comes after
+            // then reuses this same instance, state intact.
+            (Some(state), Some(path))
+                if crate::plugin_host::apply_state_live(
+                    device.id,
+                    path,
+                    state,
+                    &mut device.params,
+                ) => {}
+            // No live instance for this plugin (or it refused the blob):
+            // drop the registry entry so the recompile loads fresh with
+            // the blob applied.
+            _ => crate::plugin_host::release(device.id),
+        }
+    }
     device.revision += 1;
     device.patch_dirty = false;
     Ok(())
@@ -312,7 +342,7 @@ mod tests {
             let path = entry.path();
             let patch = load_patch(&path).unwrap();
             let mut cache = SampleCache::default();
-            let mut dsp = crate::devices::make_dsp(DeviceKind::Synth, 1, &patch.params, &[], &mut cache, 44100.0);
+            let mut dsp = crate::devices::make_dsp(DeviceKind::Synth, 1, &patch.params, &[], None, &mut cache, 44100.0);
             dsp.note_on(60, 1.0);
             let frames = 4096;
             let mut outputs = vec![vec![0.0f32; frames], vec![0.0f32; frames]];

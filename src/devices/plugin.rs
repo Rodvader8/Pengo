@@ -169,8 +169,14 @@ pub struct Dsp {
 }
 
 impl Dsp {
-    pub fn new(id: DeviceId, params: &[f32], path: Option<&PathBuf>, sample_rate: f64) -> Self {
-        let plugin = path.and_then(|p| plugin_host::load(id, p, sample_rate, params));
+    pub fn new(
+        id: DeviceId,
+        params: &[f32],
+        path: Option<&PathBuf>,
+        state_b64: Option<&str>,
+        sample_rate: f64,
+    ) -> Self {
+        let plugin = path.and_then(|p| plugin_host::load(id, p, sample_rate, params, state_b64));
         let param_ids = path
             .and_then(|p| plugin_host::param_info(p))
             .map(|info| info.iter().map(|p| p.id).collect())
@@ -296,7 +302,7 @@ mod tests {
         // No .vst3 installed in this sandbox (see plugin_host's own notes) -
         // this verifies the edge-detection bookkeeping itself, independent
         // of whether a real plugin is loaded to actually receive the note.
-        let mut dsp = Dsp::new(1, &[], None, 44100.0);
+        let mut dsp = Dsp::new(1, &[], None, None, 44100.0);
         let frames = 64;
         let mut inputs = vec![vec![0.5f32; frames], vec![0.0f32; frames]];
         for i in 32..frames {

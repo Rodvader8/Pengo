@@ -194,6 +194,7 @@ impl PengoApp {
         if path.extension().is_none() {
             path.set_extension(project::EXTENSION);
         }
+        self.capture_plugin_states();
         let data = ProjectRef {
             version: project::VERSION,
             rack: &self.rack,
@@ -611,10 +612,39 @@ impl PengoApp {
     fn apply_snapshot(&mut self, snapshot: crate::undo::Snapshot) {
         snapshot.apply(&mut self.rack, &mut self.song, &mut self.transport, &mut self.mixer);
         self.recompile_and_push();
+        // Reused plugin instances keep their state across recompiles, so
+        // restored param values must be written into them explicitly (undo
+        // covers the panel params only - not plugin-internal state).
+        for device in &self.rack.devices {
+            if device.kind == DeviceKind::PluginHost {
+                crate::plugin_host::push_params(device.id, &device.params);
+            }
+        }
+    }
+
+    /// Fold each live plugin's full state (and current param values) into
+    /// its rack device so the project file saves what the plugin actually
+    /// sounds like - the blob covers everything its GUI changed, including
+    /// things no exposed parameter reports.
+    fn capture_plugin_states(&mut self) {
+        for device in &mut self.rack.devices {
+            if device.kind != DeviceKind::PluginHost {
+                continue;
+            }
+            if let Some(blob) = crate::plugin_host::state_b64(device.id) {
+                device.plugin_state = Some(blob);
+                crate::plugin_host::refresh_params(device.id, &mut device.params);
+            }
+        }
     }
 
     /// Reset session state and push the whole model to the engine.
     fn after_project_change(&mut self) {
+        // A new/opened project must not inherit the previous project's live
+        // plugin instances (same device ids are common) - drop them so the
+        // compile loads fresh ones with this project's saved state.
+        crate::editor::close_all();
+        crate::plugin_host::clear_all();
         self.rack_ui.selected = None;
         self.seq_ui.open_clip = None;
         self.rec_active.clear();

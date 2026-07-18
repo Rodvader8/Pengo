@@ -293,7 +293,7 @@ mod tests {
         };
         const DEV: DeviceId = 4242;
         let plugin =
-            crate::plugin_host::load(DEV, &choice.path, 48000.0, &[]).expect("plugin loads");
+            crate::plugin_host::load(DEV, &choice.path, 48000.0, &[], None).expect("plugin loads");
         assert!(
             crate::plugin_host::has_editor(&choice.path),
             "test instrument reports no editor"

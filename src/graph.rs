@@ -59,6 +59,13 @@ pub struct RackDevice {
     /// Persists in projects; old files default to false (fully expanded).
     #[serde(default)]
     pub collapsed: bool,
+    /// VST3 plugin internal state for Plugin Host devices: base64 of the
+    /// plugin's own opaque blob, captured at project/patch save time.
+    /// Authoritative over `params` when restoring - a plugin's full state
+    /// (loaded preset, wavetables, ...) is more than its exposed
+    /// parameters. `None` for other device kinds and pre-blob files.
+    #[serde(default)]
+    pub plugin_state: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
@@ -140,6 +147,7 @@ impl Rack {
             patch_name: None,
             patch_dirty: false,
             collapsed: false,
+            plugin_state: None,
         });
 
         // Auto-route to the first completely free mixer channel pair.
@@ -312,6 +320,7 @@ impl Rack {
                     device.id,
                     &device.params,
                     &device.samples,
+                    device.plugin_state.as_deref(),
                     cache,
                     sample_rate,
                 ),
