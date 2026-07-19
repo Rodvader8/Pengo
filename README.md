@@ -101,7 +101,7 @@ Always visible along the bottom:
 - **POS**: song position as bar.beat.sixteenth, driven by the audio engine's sample-accurate clock
 - **TEMPO**: 20-999 BPM, draggable, changeable during playback
 - **SIG**: time signature - drag the numerator (1-16), click the denominator to cycle 2/4/8/16. The metronome accents true downbeats; the sequencer's bars follow
-- **LOOP** with L/R locator readouts - playback wraps seamlessly at the loop end
+- **LOOP** with L/R locator readouts - playback wraps seamlessly at the loop end; drag the loop region's edges or body on the sequencer ruler to resize or move it
 - **CLICK**: metronome on/off (accented downbeat, synthesized click)
 - **SNAP**: grid/snap division (1/4 down to 1/64, plus triplets - 1/64T included) for whichever instrument/track is currently selected in the Rack. Mirrors that track's piano-roll GRID setting
 

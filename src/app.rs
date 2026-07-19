@@ -864,6 +864,19 @@ impl eframe::App for PengoApp {
             // Mixer meters animate even when the transport is stopped;
             // a connected MIDI input needs continuous polling too, or a
             // played note could sit unnoticed until the next repaint.
+            //
+            // Plain request_repaint(), NOT a fixed-interval
+            // request_repaint_after(): a hardcoded interval (16ms was tried
+            // here) fights the display's own vsync pacing - on a 144Hz
+            // panel, 16ms isn't a clean multiple of the ~6.94ms frame
+            // period, so frames land at irregular offsets from vsync and
+            // the playhead/knobs visibly judder instead of gliding. Plain
+            // request_repaint() lets the backend present at the display's
+            // real refresh rate, whatever it is. It also never showed a
+            // measurable CPU cost over the interval version in ground-truth
+            // testing (ps's %CPU column misleadingly suggested one, but
+            // that's a lifetime-average artifact, not a live rate - see the
+            // /proc-delta measurements from this investigation).
             ctx.request_repaint();
         }
 

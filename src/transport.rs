@@ -92,7 +92,9 @@ impl Transport {
         self.push_loop();
     }
 
-    fn push_loop(&mut self) {
+    /// Push the current loop enabled/start/end to the engine. `pub(crate)`
+    /// so `seq_ui.rs` can call it after a live drag of the loop region.
+    pub(crate) fn push_loop(&mut self) {
         if let Some(engine) = &mut self.engine {
             engine.send(Command::SetLoop {
                 enabled: self.loop_enabled,

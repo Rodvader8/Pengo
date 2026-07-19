@@ -92,7 +92,7 @@ Left to right:
 - **POS** - bar.beat.sixteenth. "Beat" counts the time signature's own unit (in 6/8 it runs 1-6)
 - **TEMPO** - drag, 20-999 BPM; live during playback
 - **SIG** - time signature: drag the top number (1-16), click the bottom to cycle 2/4/8/16
-- **LOOP** (L key) with L/R locator readouts - playback wraps seamlessly
+- **LOOP** (L key) with L/R locator readouts - playback wraps seamlessly. The L/R boxes are read-only displays; set the actual points on the Sequencer's ruler (the orange band above the bars): **drag its left or right edge** to trim that end independently, or **drag its middle** to slide the whole region (length preserved). Snaps to the nearest beat; updates live even while playing
 - **CLICK** - metronome; the downbeat is accented, and the click follows the signature's beat unit
 - **SNAP** - grid/snap division for the currently selected instrument/track (click a faceplate to select it): 1/4 down to **1/64**, each with a triplet (T) variant, so **1/64T** is available. This is the same value as the piano roll's GRID for that track - change it here or there, they stay in sync. Grayed out when nothing is selected
 

@@ -47,6 +47,40 @@ enum ClipDrag {
     Resize,
 }
 
+/// A drag-in-progress on the loop region band in the ruler: resizing one
+/// edge (independently, keeping the other fixed - same convention as
+/// `NoteDrag::Resize`), or moving the whole region (`Move` holds the grab
+/// offset from the region's start, like `ClipDrag::Move`).
+enum LoopDrag {
+    Move(f64),
+    ResizeLeft,
+    ResizeRight,
+}
+
+/// Minimum loop length in beats - matches the existing clip-length floor.
+const MIN_LOOP_BEATS: f64 = 1.0;
+
+/// New (start, end) for a loop-region drag at snapped absolute `beat`,
+/// given the drag kind and the region's values at drag-start. Each edge
+/// resizes independently (same per-call clamping philosophy as
+/// `resize_edge`); a move preserves length and clamps the whole region at 0.
+/// `beat` is the raw (unrounded) cursor position - each arm snaps at the
+/// point that matches `ClipDrag::Move`'s convention: a grab offset is
+/// subtracted BEFORE rounding (so the region's length, not the cursor
+/// itself, lands on a whole beat), while a plain edge position rounds
+/// directly since there's no offset involved.
+fn drag_loop_region(kind: &LoopDrag, beat: f64, start: f64, end: f64) -> (f64, f64) {
+    match kind {
+        LoopDrag::ResizeLeft => (beat.round().clamp(0.0, end - MIN_LOOP_BEATS), end),
+        LoopDrag::ResizeRight => (start, beat.round().max(start + MIN_LOOP_BEATS)),
+        LoopDrag::Move(grab) => {
+            let len = end - start;
+            let new_start = (beat - grab).round().max(0.0);
+            (new_start, new_start + len)
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum NoteEdge {
     Left,
@@ -109,6 +143,8 @@ pub struct SeqUi {
     /// Tracks editor-target changes to invalidate the note selection.
     last_open: Option<(DeviceId, usize)>,
     drag_clip: Option<(DeviceId, usize, ClipDrag)>,
+    /// Loop-region edit in progress on the ruler, see `LoopDrag`.
+    drag_loop: Option<LoopDrag>,
     pending_note: Option<(u8, usize)>,
     /// Note edge-resize or body-move in progress, see `NoteDrag`.
     drag_note: Option<NoteDrag>,
@@ -131,6 +167,7 @@ impl Default for SeqUi {
             band: None,
             last_open: None,
             drag_clip: None,
+            drag_loop: None,
             pending_note: None,
             drag_note: None,
             audition: None,
@@ -588,7 +625,71 @@ impl SeqUi {
 
         if let Some(pos) = pointer {
             let in_ruler = pos.y < rect.top() + RULER_H;
-            if in_ruler && (response.clicked() || response.dragged()) {
+
+            // Loop region editing: drag an edge to resize independently
+            // (matching NoteDrag::Resize's philosophy), drag the body to
+            // move both ends together (matching ClipDrag::Move). Hit-tested
+            // before the plain ruler-seek below, which only fires when a
+            // drag/click ISN'T grabbing the loop band - so clicking
+            // elsewhere in the ruler still seeks exactly as before.
+            let loop_left_x = to_x(transport.loop_start_beats);
+            let loop_right_x = to_x(transport.loop_end_beats);
+            const EDGE_PX: f32 = 7.0;
+            if in_ruler {
+                let near_left = (pos.x - loop_left_x).abs() < EDGE_PX;
+                let near_right = (pos.x - loop_right_x).abs() < EDGE_PX;
+                if near_left || near_right {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                } else if pos.x > loop_left_x && pos.x < loop_right_x {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                }
+                if response.drag_started() && self.drag_loop.is_none() {
+                    // Classify by where the drag actually BEGAN, not by
+                    // `pos` (the current frame's pointer position): egui
+                    // only reports `drag_started` after the pointer has
+                    // already moved a few pixels past its own drag
+                    // threshold, so by then `pos` may have drifted outside
+                    // the edge-detection band even for a press that started
+                    // right on the edge.
+                    let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+                    let near_left = (press.x - loop_left_x).abs() < EDGE_PX;
+                    let near_right = (press.x - loop_right_x).abs() < EDGE_PX;
+                    self.drag_loop = if near_left {
+                        Some(LoopDrag::ResizeLeft)
+                    } else if near_right {
+                        Some(LoopDrag::ResizeRight)
+                    } else if press.x > loop_left_x && press.x < loop_right_x {
+                        Some(LoopDrag::Move(to_beat(press.x) - transport.loop_start_beats))
+                    } else {
+                        None
+                    };
+                }
+            }
+            if let Some(kind) = &self.drag_loop {
+                if response.dragged() {
+                    ui.ctx().set_cursor_icon(match kind {
+                        LoopDrag::Move(_) => egui::CursorIcon::Grabbing,
+                        LoopDrag::ResizeLeft | LoopDrag::ResizeRight => {
+                            egui::CursorIcon::ResizeHorizontal
+                        }
+                    });
+                    (transport.loop_start_beats, transport.loop_end_beats) = drag_loop_region(
+                        kind,
+                        to_beat(pos.x),
+                        transport.loop_start_beats,
+                        transport.loop_end_beats,
+                    );
+                    transport.push_loop();
+                }
+                if response.drag_stopped() {
+                    self.drag_loop = None;
+                }
+            }
+
+            if in_ruler
+                && (response.clicked() || response.dragged())
+                && self.drag_loop.is_none()
+            {
                 transport.seek(to_beat(pos.x).max(0.0).floor());
             }
 
@@ -1435,5 +1536,49 @@ mod tests {
         // Playhead before the clip start clamps to the clip's own start (0),
         // not to some arbitrary earlier position.
         assert_eq!(clip.notes[2].start, 0.0);
+    }
+
+    #[test]
+    fn drag_loop_region_resize_edges_trim_independently_and_clamp() {
+        // Region [4, 12). Drag the left edge in to beat 6: start moves,
+        // end (12) stays fixed.
+        let (start, end) = drag_loop_region(&LoopDrag::ResizeLeft, 6.0, 4.0, 12.0);
+        assert_eq!((start, end), (6.0, 12.0));
+
+        // Dragging the left edge past (end - MIN_LOOP_BEATS) clamps rather
+        // than collapsing or inverting the region.
+        let (start, end) = drag_loop_region(&LoopDrag::ResizeLeft, 20.0, 4.0, 12.0);
+        assert_eq!((start, end), (11.0, 12.0));
+
+        // Drag the right edge out to beat 20: end moves, start (4) fixed.
+        let (start, end) = drag_loop_region(&LoopDrag::ResizeRight, 20.0, 4.0, 12.0);
+        assert_eq!((start, end), (4.0, 20.0));
+
+        // Dragging the right edge below (start + MIN_LOOP_BEATS) clamps.
+        let (start, end) = drag_loop_region(&LoopDrag::ResizeRight, 0.0, 4.0, 12.0);
+        assert_eq!((start, end), (4.0, 5.0));
+
+        // A raw (unrounded) cursor position snaps to the nearest beat.
+        let (start, _) = drag_loop_region(&LoopDrag::ResizeLeft, 6.3, 4.0, 12.0);
+        assert_eq!(start, 6.0);
+    }
+
+    #[test]
+    fn drag_loop_region_move_preserves_length_and_clamps_at_zero() {
+        // Region [4, 12), 8 beats long. Grabbed 1 beat into the region;
+        // dragging to beat 10 moves the region to start at 9, same length.
+        let (start, end) = drag_loop_region(&LoopDrag::Move(1.0), 10.0, 4.0, 12.0);
+        assert_eq!((start, end), (9.0, 17.0));
+
+        // Dragging far enough left that the grab-relative start would go
+        // negative clamps the whole region at 0, length still preserved.
+        let (start, end) = drag_loop_region(&LoopDrag::Move(1.0), -5.0, 4.0, 12.0);
+        assert_eq!((start, end), (0.0, 8.0));
+
+        // Rounding happens AFTER subtracting the grab offset (matching
+        // ClipDrag::Move), not before - a fractional grab must not leave
+        // the region off the beat grid.
+        let (start, _) = drag_loop_region(&LoopDrag::Move(0.3), 10.0, 4.0, 12.0);
+        assert_eq!(start, 10.0); // (10.0 - 0.3).round() = 10.0, not 9.7
     }
 }
