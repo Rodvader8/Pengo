@@ -48,3 +48,11 @@ fn scales_and_chords_panel_fits() {
     create(&mut harness, "Scales & Chords");
     shot(&mut harness, "scales_chords");
 }
+
+#[test]
+fn note_echo_panel_fits() {
+    let mut harness = app();
+    harness.run_steps(3);
+    create(&mut harness, "Note Echo");
+    shot(&mut harness, "note_echo");
+}

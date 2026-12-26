@@ -333,6 +333,16 @@ To use it, click the instrument you want, then CREATE - Arpeggiator. It's cabled
 
 It has its own sequencer track: put held chords in clips there and they're arpeggiated on playback. Output is one note at a time, like any CV/gate connection.
 
+### Scales & Chords (player)
+Every key you play is moved to the nearest note of a scale, and can be built into a chord from that scale. Set **KEY**, **SCALE**, **CHORD** (off, triad, 7th, sus2, sus4, power) and **INV** (inversion). The screen shows the notes sounding.
+
+Click an instrument, then CREATE - Scales & Chords, and it's cabled in. Its one output, **NOTES OUT**, goes to the instrument's SEQ CV input and carries whole chords, which an ordinary CV cable can't.
+
+### Note Echo (player)
+Plays your note, then repeats it. **TIME** sets the gap at the song tempo, **REPEATS** how many, **LEVEL** how loud each one is compared with the last, **PITCH** how many semitones each one climbs or falls, and **GATE** how long each lasts.
+
+It's cabled the same way as Scales & Chords: NOTES OUT to the instrument's SEQ CV input. One Player can't feed another.
+
 ### Hardware Interface (fixed)
 
 Top of the rack. Front: a label, a stereo LED meter showing the final post-master-fader output level (the same figure as the Main Mixer's own master meters, visible here without switching views), and the Pengo logo, which glows orange once the rack has at least one device (off on an empty rack). Rear: the 8 stereo input pairs that feed the Main Mixer. This is where every chain must terminate to be heard.
@@ -593,7 +603,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Octo Slicer has no manual slice editing yet (Loop Slicer does) · the Arpeggiator is the only Player so far (no Note Echo or chord/scale tools) · live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored (no automation lanes yet).
+No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Octo Slicer has no manual slice editing yet (Loop Slicer does) · Players can't be chained into one another · live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored (no automation lanes yet).
 
 ---
 

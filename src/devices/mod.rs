@@ -12,6 +12,7 @@ mod comp;
 mod delay;
 mod drum_sampler;
 mod drums;
+mod echo;
 mod eq;
 mod gain;
 mod matrix;
@@ -51,6 +52,7 @@ pub enum DeviceKind {
     Matrix,
     Arpeggiator,
     ScalesChords,
+    NoteEcho,
 }
 
 /// Order shown in the CREATE palette.
@@ -76,6 +78,7 @@ pub const ALL_KINDS: &[DeviceKind] = &[
     DeviceKind::Matrix,
     DeviceKind::Arpeggiator,
     DeviceKind::ScalesChords,
+    DeviceKind::NoteEcho,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -129,6 +132,7 @@ pub fn name(kind: DeviceKind) -> &'static str {
         DeviceKind::Matrix => "Step Sequencer",
         DeviceKind::Arpeggiator => "Arpeggiator",
         DeviceKind::ScalesChords => "Scales & Chords",
+        DeviceKind::NoteEcho => "Note Echo",
     }
 }
 
@@ -164,13 +168,14 @@ pub fn preset_slug(kind: DeviceKind) -> &'static str {
         DeviceKind::Matrix => "matrix",
         DeviceKind::Arpeggiator => "arpeggiator",
         DeviceKind::ScalesChords => "scales_chords",
+        DeviceKind::NoteEcho => "note_echo",
     }
 }
 
 /// Can the user play this device with the keyboard (notes routed to it)?
 /// Players that hand whole notes (not CV/Gate) to an instrument.
 pub fn sends_notes(kind: DeviceKind) -> bool {
-    matches!(kind, DeviceKind::ScalesChords)
+    matches!(kind, DeviceKind::ScalesChords | DeviceKind::NoteEcho)
 }
 
 /// Devices that take your notes and drive an instrument with them.
@@ -191,6 +196,7 @@ pub fn playable(kind: DeviceKind) -> bool {
             | DeviceKind::DrumMachine
             | DeviceKind::Arpeggiator
             | DeviceKind::ScalesChords
+            | DeviceKind::NoteEcho
     )
 }
 
@@ -259,7 +265,7 @@ pub fn inputs(kind: DeviceKind) -> &'static [PortSpec] {
         DeviceKind::Compressor => &comp::INPUTS,
         DeviceKind::SpiderCv => &spider_cv::INPUTS,
         DeviceKind::Matrix => &[],
-        DeviceKind::Arpeggiator | DeviceKind::ScalesChords => &[],
+        DeviceKind::Arpeggiator | DeviceKind::ScalesChords | DeviceKind::NoteEcho => &[],
         DeviceKind::Delay | DeviceKind::Reverb | DeviceKind::Eq2 | DeviceKind::GainTool => {
             &STEREO_IN
         }
@@ -276,6 +282,7 @@ pub fn outputs(kind: DeviceKind) -> &'static [PortSpec] {
         DeviceKind::Matrix => &matrix::OUTPUTS,
         DeviceKind::Arpeggiator => &arp::OUTPUTS,
         DeviceKind::ScalesChords => &chords::OUTPUTS,
+        DeviceKind::NoteEcho => &echo::OUTPUTS,
         DeviceKind::SpiderCv => &spider_cv::OUTPUTS,
         _ => &STEREO_OUT,
     }
@@ -304,6 +311,7 @@ pub fn default_params(kind: DeviceKind) -> Vec<f32> {
         DeviceKind::Matrix => matrix::default_params(),
         DeviceKind::Arpeggiator => arp::default_params(),
         DeviceKind::ScalesChords => chords::default_params(),
+        DeviceKind::NoteEcho => echo::default_params(),
     }
 }
 
@@ -311,7 +319,7 @@ pub fn default_params(kind: DeviceKind) -> Vec<f32> {
 /// latest one wins, with no peak hold or fall-off.
 pub fn is_raw_meter(kind: DeviceKind, index: usize) -> bool {
     match kind {
-        DeviceKind::Pulsar | DeviceKind::Matrix | DeviceKind::Arpeggiator | DeviceKind::ScalesChords => true,
+        DeviceKind::Pulsar | DeviceKind::Matrix | DeviceKind::Arpeggiator | DeviceKind::ScalesChords | DeviceKind::NoteEcho => true,
         DeviceKind::Delay | DeviceKind::Sampler | DeviceKind::MultiSampler => index == 1 || index == 2,
         DeviceKind::Rex => index == 1,
         DeviceKind::OctoRex => index >= 1,
@@ -348,7 +356,7 @@ pub fn height_units(kind: DeviceKind) -> u32 {
         DeviceKind::Compressor => 2,
         DeviceKind::Pulsar => 2,
         DeviceKind::Matrix => 2,
-        DeviceKind::Arpeggiator | DeviceKind::ScalesChords => 2,
+        DeviceKind::Arpeggiator | DeviceKind::ScalesChords | DeviceKind::NoteEcho => 2,
         _ => 1,
     }
 }
@@ -376,6 +384,7 @@ pub fn panel_color(kind: DeviceKind) -> Color32 {
         DeviceKind::Matrix => Color32::from_rgb(58, 46, 62),
         DeviceKind::Arpeggiator => Color32::from_rgb(44, 66, 66),
         DeviceKind::ScalesChords => Color32::from_rgb(58, 52, 74),
+        DeviceKind::NoteEcho => Color32::from_rgb(70, 58, 46),
     }
 }
 
@@ -429,6 +438,7 @@ pub fn front_ui(
         DeviceKind::Matrix => matrix::front_ui(params, live, ui, &mut changes),
         DeviceKind::Arpeggiator => arp::front_ui(params, live, ui, &mut changes),
         DeviceKind::ScalesChords => chords::front_ui(params, live, ui, &mut changes),
+        DeviceKind::NoteEcho => echo::front_ui(params, live, ui, &mut changes),
     }
     (changes, samples_changed)
 }
@@ -489,6 +499,7 @@ pub fn make_dsp(
         DeviceKind::Matrix => Box::new(matrix::Dsp::new(params)),
         DeviceKind::Arpeggiator => Box::new(arp::Dsp::new(params)),
         DeviceKind::ScalesChords => Box::new(chords::Dsp::new(params)),
+        DeviceKind::NoteEcho => Box::new(echo::Dsp::new(params)),
     }
 }
 
