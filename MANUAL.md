@@ -564,9 +564,11 @@ Every device kind has its own dedicated folder under `presets/` - right-click a 
 
 The list is re-read from disk every time you open the browser - nothing is cached, so a `.orpt` file you drop into the folder (by hand, or via Save Patch) shows up the next time you open the browser for that device, with no rebuild or relaunch needed.
 
-The folder-per-device convention (see `devices::preset_slug` in the source if you're curious about the exact names): `presets/poly_synth/`, `presets/sampler/`, `presets/multi_sampler/`, `presets/drum_sampler/`, `presets/rex/`, `presets/octo_rex/`, `presets/plugin_host/`, `presets/drum_machine/`, `presets/tone_gen/`, `presets/delay/`, `presets/reverb/`, `presets/eq/`, `presets/compressor/`, `presets/line_mixer/`, `presets/line_mixer_12/`, `presets/gain_tool/`, `presets/pulsar/`, `presets/spider_cv/`, `presets/matrix/`.
+The folder-per-device convention (see `devices::preset_slug` in the source if you're curious about the exact names): `presets/poly_synth/`, `presets/sampler/`, `presets/multi_sampler/`, `presets/drum_sampler/`, `presets/rex/`, `presets/octo_rex/`, `presets/plugin_host/`, `presets/drum_machine/`, `presets/tone_gen/`, `presets/delay/`, `presets/reverb/`, `presets/eq/`, `presets/compressor/`, `presets/line_mixer/`, `presets/line_mixer_12/`, `presets/gain_tool/`, `presets/pulsar/`, `presets/spider_cv/`, `presets/matrix/`, `presets/arpeggiator/`, `presets/scales_chords/`, `presets/note_echo/`, `presets/combinator/`, `presets/audio_track/`.
 
-Ships with 38 Poly Synth presets in `presets/poly_synth/` (self-contained, no external file references) - the original 18-patch starter bank plus a 20-patch 80s pop/R&B bank (see the Poly Synth section above). Every other folder starts empty - populate them as you build your own library.
+Delay, Reverb, EQ, Compressor, Arpeggiator, Scales & Chords and Note Echo each come with four starter patches.
+
+Ships with 38 Poly Synth presets in `presets/poly_synth/` (self-contained, no external file references) - the original 18-patch starter bank plus a 20-patch 80s pop/R&B bank (see the Poly Synth section above). The remaining folders start empty for you to fill.
 
 Patches for sample- or plugin-based devices (Sampler, Multi Sampler, Drum Sampler, Loop Slicer, Octo Slicer, Plugin Host) store *paths* to your own audio files or VST3 installs, so they're only portable if you bring the same library/plugin - their six folders are gitignored for exactly this reason (same as `presets/pianos/`, e.g. 3 Fender Rhodes Multi Sampler patches built from a local library live there but aren't shipped). Every other device's folder holds fully self-contained patches (params only) and is tracked normally.
 

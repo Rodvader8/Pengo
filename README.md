@@ -27,10 +27,10 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 
 ## Features at a glance
 
-- **Virtual rack** with 19 device types: instruments, effects and utilities stacked like hardware, each with an original skeuomorphic faceplate
+- **Virtual rack** with 24 device types: instruments, effects, players and utilities stacked like hardware, each with an original skeuomorphic faceplate
 - **Front and rear rack views** - press Tab to flip the rack and patch audio cables between devices by dragging between jacks
 - **Real-time audio engine** - lock-free, allocation-free audio thread; the transport clock is sample-accurate and owned by the engine
-- **Sequencer** with tracks, drag-and-resize clips, a piano roll (grids from 1/4 down to 1/64 triplets, horizontal and vertical zoom, velocity lane, clickable audition keyboard) and live recording
+- **Sequencer** with tracks, drag-and-resize clips, a piano roll (grids from 1/4 down to 1/64 triplets, horizontal and vertical zoom, velocity lane, clickable audition keyboard) and live recording, including audio from a microphone or line input
 - **Sample playback** - load your own WAV / AIFF / MP3 / FLAC / OGG one-shots and instruments, including NN-XT-style key/velocity zone mapping in the Multi Sampler
 - **Patches and drumsets** - save any device's settings as a `.orpt` patch; drum devices also save sounds-only `.orkit` drumsets that swap kits without touching the pattern
 - **Preset browser** - every device kind has its own `presets/<device>/` folder with a searchable, category-grouped in-app browser, ready to use even before you've populated it
@@ -38,7 +38,7 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 - **Console mixer** - 8 channel strips with faders, pan, a post-fader send, mute/solo and live LED metering, plus a master section with the effect return
 - **Any time signature** - 3/4, 5/4, 6/8, 7/8... the metronome, bar grid and clip snapping all follow
 - **Undo/redo** (Ctrl+Z / Ctrl+Shift+Z) for every rack, sequencer and mixer edit
-- **Hardware MIDI input** - auto-connects to your MIDI keyboard: real velocity, pitch bend (±2 semitones), mod-wheel vibrato, and sustain pedal all work live; other CCs forward to VST3 plugins. Switch ports from the rack toolbar
+- **Hardware MIDI input** - auto-connects to your MIDI keyboard: real velocity, pitch bend (±2 semitones), mod-wheel vibrato, and sustain pedal all work live; other CCs forward to VST3 plugins. Switch ports from the rack toolbar; each track can listen to its own MIDI channel
 - **Project save/load** (`.orsn` JSON files) and **WAV export**
 
 ---
@@ -130,8 +130,22 @@ Press **Tab** (or the FRONT/REAR button) to flip the rack. Every device shows it
 | **Plugin Host (VST3)** | Loads a VST3 instrument from `~/.vst3` or `/usr/lib/vst3`. Generic knob panel generated from the plugin's parameters; notes, velocity, tempo and transport state are forwarded. Plugin choice and knob settings persist in projects |
 | **Drum Machine** | 4 synthesized channels (kick/snare/hat/clap - no samples needed) with a 16-step sequencer |
 | **Tone Generator** | Simple sine/saw test source, useful for checking signal chains |
+| **Combinator** | Groups several rack devices into one instrument or effect: layers, four assignable rotaries, and patches that save the whole group |
+| **Audio Track** | Records your default input (mic, guitar, synth) as clips with waveforms, and plays the takes back through the mixer |
 
-Every instrument above also has a rear **SEQ CV + SEQ GATE** input pair - Reason's own "Sequencer Control" jack. Cable a CV/gate source (e.g. Step Sequencer) in and it triggers notes exactly like the keyboard/piano roll would, alongside normal play. This is the groundwork for Players (arpeggiators, chord tools, note echo) - see *Current limitations*.
+Every instrument above also has a rear **SEQ CV + SEQ GATE** input pair - Reason's own "Sequencer Control" jack. Cable a CV/gate source (e.g. Step Sequencer) in and it triggers notes exactly like the keyboard/piano roll would, alongside normal play. The Players below plug in here.
+
+### Players
+
+A Player takes your notes and drives an instrument with them. Click an instrument, create a Player and it's cabled in for you.
+
+| Device | Description |
+|--------|-------------|
+| **Arpeggiator** | Plays a held chord one note at a time: five modes, six tempo-synced rates, 1-4 octaves, gate length, hold |
+| **Scales & Chords** | Snaps every key to a scale, and can build it into a chord from that scale |
+| **Note Echo** | Repeats each note in time with the song, fading and optionally climbing or falling in pitch |
+
+One Player can't feed another.
 
 ### Effects
 
@@ -175,7 +189,7 @@ Sampler, Multi Sampler, Drum Sampler and Loop Slicer slots show a **LOAD...** bu
 
 Every playable device automatically gets a track (delete the device, the track goes too). Click a track header to give its device keyboard input.
 
-Each track header also has a **CV** toggle. Off (default): notes reach the instrument directly, fully polyphonic - nothing about existing projects changes. On: notes are delivered as a single CV (pitch) + Gate (on/off) signal into the instrument's rear SEQ CV/GATE input instead - the same connection Step Sequencer or a future Player would use. This is inherently **monophonic** (one CV/Gate pair can only hold one note at a time, same as real analog gear) - turn it on to route a track through a Player once one exists, or to experiment with the mechanism today using the Step Sequencer as a stand-in. If the target instrument's SEQ CV/GATE input is already cabled to something else, that cable wins and the track's notes are simply not delivered to it.
+Each track header also has a **CV** toggle. Off (default): notes reach the instrument directly, fully polyphonic - nothing about existing projects changes. On: notes are delivered as a single CV (pitch) + Gate (on/off) signal into the instrument's rear SEQ CV/GATE input instead - the same connection Step Sequencer or the Arpeggiator uses. This is inherently **monophonic** (one CV/Gate pair can only hold one note at a time, same as real analog gear) - turn it on to send a track into whatever is cabled to those inputs. If the target instrument's SEQ CV/GATE input is already cabled to something else, that cable wins and the track's notes are simply not delivered to it.
 
 In the **arrange area**:
 
@@ -323,9 +337,9 @@ Tests (`cargo test`) cover project round-trips, audio decoding, offline export r
 Honest list of what's not there yet:
 
 - **VST3 plugin GUIs are not embedded** - plugins get a generic knob panel (first 64 parameters). GUI embedding is a possible future phase
-- **No audio-track recording** - Pengo sequences instruments; it doesn't record microphones
+- **Audio recording is simple** - default system input only, no monitoring through Pengo, no latency compensation, one take per loop pass
 - Rack cable edits briefly reload any VST3 plugin in the rack (settings survive)
-- **No Players yet** (arpeggiators, chord/scale tools, note echo) - the full delivery path exists now (every instrument has the SEQ CV/GATE input, and a track's own notes can flow through it via the per-track **CV** toggle - see *Sequencer* below), but no actual Player device is built to sit in that cable yet. Cable-testable today with Step Sequencer as a stand-in source
+- **Players can't be chained** into one another
 - No gain-reduction meter on the Compressor - today's per-device meters (Hardware Interface, Line Mixer 6:2/12:2) are each wired individually rather than through a generic mechanism any device can opt into
 
 ## A note on legality and content
