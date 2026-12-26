@@ -1078,14 +1078,21 @@ impl PengoApp {
         }
         let recording = self.transport.playing && self.transport.record_armed;
         let position = self.transport.position_beats;
+        let via_cv = self.song.tracks.iter().any(|t| t.device == selected && t.via_cv);
         let Some(engine) = self.transport.engine_mut() else {
             return;
         };
-        engine.send(if pressed {
-            engine::Command::NoteOn { device: selected, note, velocity }
+        if pressed {
+            engine.send(if via_cv {
+                engine::Command::SeqNoteOn { device: selected, note, velocity }
+            } else {
+                engine::Command::NoteOn { device: selected, note, velocity }
+            });
         } else {
-            engine::Command::NoteOff { device: selected, note }
-        });
+            // Both, so flipping CV while a key is down can't leave it stuck.
+            engine.send(engine::Command::NoteOff { device: selected, note });
+            engine.send(engine::Command::SeqNoteOff { device: selected, note });
+        }
         if recording {
             self.rec_device = Some(selected);
             if pressed {

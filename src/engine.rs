@@ -35,6 +35,17 @@ pub enum Command {
         device: DeviceId,
         note: u8,
     },
+    /// A live note on a track whose CV toggle is on: goes to the device's
+    /// SEQ CV/GATE (monophonic), the same way its clips play.
+    SeqNoteOn {
+        device: DeviceId,
+        note: u8,
+        velocity: f32,
+    },
+    SeqNoteOff {
+        device: DeviceId,
+        note: u8,
+    },
     /// Live pitch bend for a device, in semitones (bipolar, 0 = center).
     PitchBend {
         device: DeviceId,
@@ -443,6 +454,16 @@ impl AudioState {
                         && let Some(node) = graph.nodes.iter_mut().find(|n| n.id == device)
                     {
                         node.dsp.note_off(note);
+                    }
+                }
+                Command::SeqNoteOn { device, note, velocity } => {
+                    if let Some(graph) = &mut self.graph {
+                        graph.seq_note_on(device, note, velocity);
+                    }
+                }
+                Command::SeqNoteOff { device, note } => {
+                    if let Some(graph) = &mut self.graph {
+                        graph.seq_note_off(device, note);
                     }
                 }
                 Command::PitchBend { device, semitones } => {

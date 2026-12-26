@@ -603,7 +603,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Octo Slicer has no manual slice editing yet (Loop Slicer does) · Players can't be chained into one another · live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored (no automation lanes yet).
+No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Octo Slicer has no manual slice editing yet (Loop Slicer does) · Players can't be chained into one another · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored (no automation lanes yet).
 
 ---
 
