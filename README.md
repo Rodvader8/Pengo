@@ -236,7 +236,7 @@ Drum devices also audition from keys (Drum Sampler channels sit on C2-G2; Drum M
 
 ### Hardware MIDI input
 
-A physical MIDI keyboard works the same way - notes go to whichever device holds Master Keyboard Input, with real velocity (the computer keyboard is always fixed at full velocity; a MIDI keyboard isn't). Pengo auto-connects to the first available MIDI input port on startup; the rack toolbar's **MIDI** button shows the connected port's name (or "MIDI: none") and opens a menu to pick a different port or disconnect. Recording works identically regardless of which input drove the notes.
+A physical MIDI keyboard works the same way - notes go to whichever device holds Master Keyboard Input (or to the tracks set to that MIDI channel: right-click a track header), with real velocity (the computer keyboard is always fixed at full velocity; a MIDI keyboard isn't). Pengo auto-connects to the first available MIDI input port on startup; the rack toolbar's **MIDI** button shows the connected port's name (or "MIDI: none") and opens a menu to pick a different port or disconnect. Recording works identically regardless of which input drove the notes.
 
 ---
 

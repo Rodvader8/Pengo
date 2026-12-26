@@ -184,6 +184,7 @@ mod tests {
             }],
             snap: crate::song::default_snap(),
             via_cv: false,
+            midi_channel: None,
         }
     }
 
@@ -218,7 +219,7 @@ mod tests {
     #[test]
     fn export_track_with_no_notes_errors_instead_of_writing_an_empty_file() {
         let rack = Rack::new();
-        let track = Track { device: 1, clips: vec![], snap: crate::song::default_snap(), via_cv: false };
+        let track = Track { device: 1, clips: vec![], snap: crate::song::default_snap(), via_cv: false, midi_channel: None };
         let path = std::env::temp_dir().join("pengo_midi_empty_test.mid");
         assert!(export_track(&rack, &track, 120.0, (4, 4), &path).is_err());
     }
@@ -232,7 +233,7 @@ mod tests {
         let mut with_notes = track_with_notes();
         with_notes.device = synth;
         song.tracks.push(with_notes);
-        song.tracks.push(Track { device: empty_device, clips: vec![], snap: crate::song::default_snap(), via_cv: false });
+        song.tracks.push(Track { device: empty_device, clips: vec![], snap: crate::song::default_snap(), via_cv: false, midi_channel: None });
 
         let path = std::env::temp_dir().join("pengo_midi_song_test.mid");
         export_song(&rack, &song, 140.0, (3, 4), &path).expect("export");

@@ -20,10 +20,7 @@ pub enum MidiEvent {
     PitchBend { value: f32 },
 }
 
-/// Parses one raw MIDI message. MIDI channel (the status byte's low
-/// nibble) is ignored - Pengo has a single "Master Keyboard Input" target,
-/// not a per-channel routing model, so which channel an event arrived on
-/// doesn't matter. A Note On with velocity 0 is a Note Off, the same
+/// Parses one raw MIDI message, leaving its channel to the caller. A Note On with velocity 0 is a Note Off, the same
 /// convention `midi_import.rs` already uses for Standard MIDI Files.
 pub fn parse_event(bytes: &[u8]) -> Option<MidiEvent> {
     let &[status, data1, data2] = bytes else {
@@ -71,15 +68,16 @@ pub fn list_ports() -> Vec<PortInfo> {
         .collect()
 }
 
+/// The open connection, the (channel, event) stream and the port's name.
+pub type Connection = (midir::MidiInputConnection<()>, mpsc::Receiver<(u8, MidiEvent)>, String);
+
 /// Connects to the input port with the given id, forwarding every parsed
 /// note event through the returned channel. The connection stays open only
 /// as long as the returned `MidiInputConnection` is kept alive (see
 /// `midir`'s own docs) - the caller must hold onto it for the app's
 /// lifetime (`PengoApp::midi_conn`), the same way `_engine` keeps the cpal
 /// stream alive.
-pub fn connect(
-    port_id: &str,
-) -> Result<(midir::MidiInputConnection<()>, mpsc::Receiver<MidiEvent>, String), String> {
+pub fn connect(port_id: &str) -> Result<Connection, String> {
     let input = midir::MidiInput::new("Pengo").map_err(|e| e.to_string())?;
     let port = input
         .find_port_by_id(port_id)
@@ -92,7 +90,8 @@ pub fn connect(
             "pengo-input",
             move |_timestamp_us, message, _| {
                 if let Some(event) = parse_event(message) {
-                    let _ = tx.send(event);
+                    // The status byte's low nibble is the channel.
+                    let _ = tx.send((message[0] & 0x0F, event));
                 }
             },
             (),
@@ -112,7 +111,7 @@ mod tests {
             other => panic!("expected NoteOn, got {other:?}"),
         }
         match parse_event(&[0x93, 40, 64]) {
-            // Channel 4 - ignored, still a note.
+            // Channel 4 - the channel isn't part of the event.
             Some(MidiEvent::NoteOn { note: 40, velocity }) => {
                 assert!((velocity - 64.0 / 127.0).abs() < 1e-6)
             }
@@ -204,7 +203,7 @@ mod tests {
         assert!(name.contains("pengo-test-virtual-port"));
 
         out_conn.send(&[0x90, 60, 100]).unwrap();
-        out_conn.send(&[0x80, 60, 0]).unwrap();
+        out_conn.send(&[0x83, 60, 0]).unwrap();
 
         let mut events = Vec::new();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -214,7 +213,8 @@ mod tests {
             }
         }
         assert_eq!(events.len(), 2, "expected NoteOn+NoteOff, got {events:?}");
-        assert!(matches!(events[0], MidiEvent::NoteOn { note: 60, velocity } if (velocity - 100.0/127.0).abs() < 1e-6));
-        assert!(matches!(events[1], MidiEvent::NoteOff { note: 60 }));
+        assert_eq!((events[0].0, events[1].0), (0, 3), "channel comes with each event");
+        assert!(matches!(events[0].1, MidiEvent::NoteOn { note: 60, velocity } if (velocity - 100.0/127.0).abs() < 1e-6));
+        assert!(matches!(events[1].1, MidiEvent::NoteOff { note: 60 }));
     }
 }

@@ -81,15 +81,14 @@ fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
     };
     let repeats = params[REPEATS].round().clamp(1.0, 8.0) as usize;
     let width = area.width() / (repeats + 1) as f32;
-    for bar in 0..=repeats {
+    for (bar, &sounding) in live.iter().enumerate().take(repeats + 1) {
         let level = params[DECAY].clamp(0.2, 1.0).powi(bar as i32);
         let left = area.left() + bar as f32 * width;
         let rect = egui::Rect::from_min_max(
             egui::pos2(left, area.bottom() - area.height() * level),
             egui::pos2(left + (width - 3.0).max(1.0), area.bottom()),
         );
-        let lit = live[bar] > 0.0;
-        let color = if lit { crate::theme::LCD_TEXT } else { crate::theme::LCD_TEXT.linear_multiply(0.22) };
+        let color = if sounding > 0.0 { crate::theme::LCD_TEXT } else { crate::theme::LCD_TEXT.linear_multiply(0.22) };
         painter.rect_filled(rect, 1.0, color);
     }
 }

@@ -442,6 +442,20 @@ impl SeqUi {
                 if response.clicked() && !click_pos.is_some_and(|p| cv_rect.contains(p)) {
                     *selected = Some(track.device);
                 }
+                response.context_menu(|ui| {
+                    ui.label("MIDI channel");
+                    for channel in std::iter::once(None).chain((0..16).map(Some)) {
+                        let label = match channel {
+                            None => "Follows selection".to_string(),
+                            Some(c) => format!("Channel {}", c + 1),
+                        };
+                        if ui.radio(track.midi_channel == channel, label).clicked() {
+                            track.midi_channel = channel;
+                            changed = true;
+                            ui.close();
+                        }
+                    }
+                });
                 let is_selected = *selected == Some(track.device);
                 let painter = ui.painter();
                 painter.rect_filled(
@@ -476,6 +490,15 @@ impl SeqUi {
                     egui::FontId::proportional(11.0),
                     theme::TEXT,
                 );
+                if let Some(channel) = track.midi_channel {
+                    painter.text(
+                        rect.left_bottom() + vec2(16.0, -2.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!("MIDI ch {}", channel + 1),
+                        egui::FontId::proportional(9.0),
+                        theme::TEXT_DIM,
+                    );
+                }
                 // Only instruments have a SEQ CV/GATE input to deliver into.
                 if devices::inputs(device.kind).iter().any(|p| p.name == "SEQ CV") {
                     let mut cv_on = track.via_cv;
@@ -1470,12 +1493,14 @@ mod tests {
                     }],
                     snap: 0.25,
                     via_cv: false,
+                    midi_channel: None,
                 },
                 Track {
                     device: b,
                     clips: vec![Clip { start: 0.0, length: 4.0, notes: Vec::new() }],
                     snap: 0.25,
                     via_cv: false,
+                    midi_channel: None,
                 },
             ],
         };

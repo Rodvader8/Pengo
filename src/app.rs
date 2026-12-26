@@ -62,9 +62,10 @@ pub struct PengoApp {
     mixer: MixerState,
     /// Live recording state: held keys -> start beat, finished notes,
     /// and the device the take belongs to.
-    rec_active: HashMap<u8, f64>,
-    rec_done: Vec<(u8, f64, f64)>,
-    rec_device: Option<DeviceId>,
+    /// Keys held while recording: start beat and velocity.
+    rec_active: HashMap<(DeviceId, u8), (f64, f32)>,
+    /// Finished notes of the take: device, key, start, length, velocity.
+    rec_done: Vec<(DeviceId, u8, f64, f64, f32)>,
     prev_playing: bool,
     project_path: Option<PathBuf>,
     sample_cache: SampleCache,
@@ -77,14 +78,15 @@ pub struct PengoApp {
     /// Keeps the `midir` connection alive (dropping it disconnects) - `None`
     /// when no hardware MIDI input is connected.
     midi_conn: Option<midir::MidiInputConnection<()>>,
-    midi_rx: Option<mpsc::Receiver<crate::midi_input::MidiEvent>>,
+    midi_rx: Option<mpsc::Receiver<(u8, crate::midi_input::MidiEvent)>>,
     /// Sustain pedal (CC64) state from hardware MIDI input. Handled here,
     /// not in the DSPs: while down, note-offs are parked in
-    /// `pedal_held` (with the device they targeted, in case selection
-    /// changes mid-pedal) and delivered when the pedal lifts - uniform
+    /// `pedal_held` (with their channel and device) and delivered when the pedal lifts - uniform
     /// across every instrument, plugins included.
-    midi_pedal: bool,
-    pedal_held: Vec<(DeviceId, u8)>,
+    midi_pedal: [bool; 16],
+    pedal_held: Vec<(u8, DeviceId, u8)>,
+    /// Which devices each held hardware key is playing, by (channel, note).
+    midi_down: HashMap<(u8, u8), Vec<DeviceId>>,
     /// Display name of the connected port, for the toolbar's MIDI menu.
     midi_port_name: Option<String>,
 }
@@ -124,7 +126,6 @@ impl PengoApp {
             mixer: MixerState::default(),
             rec_active: HashMap::new(),
             rec_done: Vec::new(),
-            rec_device: None,
             prev_playing: false,
             project_path: None,
             sample_cache: SampleCache::default(),
@@ -133,7 +134,8 @@ impl PengoApp {
             undo: crate::undo::UndoHistory::default(),
             midi_conn,
             midi_rx,
-            midi_pedal: false,
+            midi_pedal: [false; 16],
+            midi_down: HashMap::new(),
             pedal_held: Vec::new(),
             midi_port_name,
         }
@@ -167,70 +169,83 @@ impl PengoApp {
     /// Drains every event that arrived on the hardware MIDI input's
     /// background thread since the last frame: notes dispatch through the
     /// same path QWERTY uses (`dispatch_note`, real velocity included),
-    /// bend/CC go to the selected device, and the sustain pedal defers
+    /// bend/CC follow the same channel routing, and the sustain pedal defers
     /// note-offs here (see the `midi_pedal`/`pedal_held` field docs).
     fn drain_midi_input(&mut self) {
         let Some(rx) = &self.midi_rx else {
             return;
         };
         let events: Vec<_> = rx.try_iter().collect();
-        for event in events {
+        for (channel, event) in events {
+            let ch = usize::from(channel);
             match event {
                 crate::midi_input::MidiEvent::NoteOn { note, velocity } => {
                     // Re-striking a key that's ringing under the pedal:
                     // the ring belongs to this press now, so un-park it
                     // (its eventual release parks again if still down).
-                    self.pedal_held
-                        .retain(|&(dev, held)| !(held == note && Some(dev) == self.rack_ui.selected));
-                    self.dispatch_note(note, velocity, true)
+                    self.pedal_held.retain(|&(c, _, held)| !(c == channel && held == note));
+                    let targets = self.midi_targets(channel);
+                    for &device in &targets {
+                        self.dispatch_note(device, note, velocity, true);
+                    }
+                    self.midi_down.insert((channel, note), targets);
                 }
                 crate::midi_input::MidiEvent::NoteOff { note } => {
-                    if self.midi_pedal
-                        && let Some(selected) = self.rack_ui.selected
-                    {
-                        if !self.pedal_held.contains(&(selected, note)) {
-                            self.pedal_held.push((selected, note));
+                    // Release what the press played, even if the selection or
+                    // routing has changed since.
+                    for device in self.midi_down.remove(&(channel, note)).unwrap_or_default() {
+                        if !self.midi_pedal[ch] {
+                            self.dispatch_note(device, note, 0.0, false);
+                        } else if !self.pedal_held.contains(&(channel, device, note)) {
+                            self.pedal_held.push((channel, device, note));
                         }
-                    } else {
-                        self.dispatch_note(note, 0.0, false)
                     }
                 }
                 crate::midi_input::MidiEvent::Control { cc: 64, value } => {
-                    self.midi_pedal = value >= 0.5;
-                    if !self.midi_pedal {
+                    self.midi_pedal[ch] = value >= 0.5;
+                    if !self.midi_pedal[ch] {
                         // Pedal lifted: release everything it was holding.
-                        // Parked entries remember their own device, so a
-                        // selection change mid-pedal still releases into
-                        // the right instrument (recording-length capture
-                        // only applies to the still-selected device).
-                        for (device, note) in std::mem::take(&mut self.pedal_held) {
-                            if Some(device) == self.rack_ui.selected {
-                                self.dispatch_note(note, 0.0, false);
-                            } else if let Some(engine) = self.transport.engine_mut() {
-                                engine.send(engine::Command::NoteOff { device, note });
+                        for (c, device, note) in std::mem::take(&mut self.pedal_held) {
+                            if c == channel {
+                                self.dispatch_note(device, note, 0.0, false);
+                            } else {
+                                self.pedal_held.push((c, device, note));
                             }
                         }
                     }
                 }
                 crate::midi_input::MidiEvent::Control { cc, value } => {
-                    if let Some(selected) = self.rack_ui.selected
-                        && let Some(engine) = self.transport.engine_mut()
-                    {
-                        engine.send(engine::Command::Control { device: selected, cc, value });
+                    for device in self.midi_targets(channel) {
+                        if let Some(engine) = self.transport.engine_mut() {
+                            engine.send(engine::Command::Control { device, cc, value });
+                        }
                     }
                 }
                 crate::midi_input::MidiEvent::PitchBend { value } => {
-                    if let Some(selected) = self.rack_ui.selected
-                        && let Some(engine) = self.transport.engine_mut()
-                    {
-                        engine.send(engine::Command::PitchBend {
-                            device: selected,
-                            semitones: value * Self::BEND_RANGE_SEMITONES,
-                        });
+                    for device in self.midi_targets(channel) {
+                        if let Some(engine) = self.transport.engine_mut() {
+                            engine.send(engine::Command::PitchBend {
+                                device,
+                                semitones: value * Self::BEND_RANGE_SEMITONES,
+                            });
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// Which devices a MIDI channel plays: every track set to it, or the
+    /// selected device when no track claims the channel.
+    fn midi_targets(&self, channel: u8) -> Vec<DeviceId> {
+        let claimed: Vec<_> = self
+            .song
+            .tracks
+            .iter()
+            .filter(|t| t.midi_channel == Some(channel))
+            .map(|t| t.device)
+            .collect();
+        if claimed.is_empty() { self.rack_ui.selected.into_iter().collect() } else { claimed }
     }
 
     fn set_title(&self, ctx: &Context) {
@@ -711,7 +726,6 @@ impl PengoApp {
         self.seq_ui.open_clip = None;
         self.rec_active.clear();
         self.rec_done.clear();
-        self.rec_device = None;
         self.undo.clear();
         self.recompile_and_push();
     }
@@ -758,46 +772,46 @@ impl PengoApp {
         }
     }
 
-    /// Turn the finished take into a clip on the recorded device's track.
+    /// Turn the finished take into a clip on each recorded device's track.
     fn flush_recording(&mut self) {
         let position = self.transport.position_beats;
-        for (key, start) in self.rec_active.drain() {
-            self.rec_done.push((key, start, (position - start).max(0.125)));
+        for ((device, key), (start, velocity)) in self.rec_active.drain() {
+            self.rec_done.push((device, key, start, (position - start).max(0.125), velocity));
         }
-        let Some(device) = self.rec_device.take() else {
-            self.rec_done.clear();
-            return;
-        };
-        if self.rec_done.is_empty() {
-            return;
-        }
-        let first = self.rec_done.iter().map(|n| n.1).fold(f64::MAX, f64::min);
-        let last = self
-            .rec_done
-            .iter()
-            .map(|n| n.1 + n.2)
-            .fold(0.0f64, f64::max);
         let bar = self.transport.bar_beats();
-        let clip_start = (first / bar).floor() * bar;
-        let clip_end = (last / bar).ceil() * bar;
-        let notes = self
-            .rec_done
-            .drain(..)
-            .map(|(key, start, length)| Note {
-                key,
-                start: start - clip_start,
-                length,
-                velocity: 1.0,
-            })
-            .collect();
-        if let Some(track) = self.song.track_mut(device) {
-            track.clips.push(Clip {
-                start: clip_start,
-                length: clip_end - clip_start,
-                notes,
-            });
+        let mut take = std::mem::take(&mut self.rec_done);
+        take.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.total_cmp(&b.2)));
+        let mut changed = false;
+        for notes in take.chunk_by(|a, b| a.0 == b.0) {
+            let first = notes.iter().map(|n| n.2).fold(f64::MAX, f64::min);
+            let last = notes.iter().map(|n| n.2 + n.3).fold(0.0f64, f64::max);
+            let clip_start = (first / bar).floor() * bar;
+            let clip_end = (last / bar).ceil() * bar;
+            if let Some(track) = self.song.track_mut(notes[0].0) {
+                track.clips.push(Clip {
+                    start: clip_start,
+                    length: clip_end - clip_start,
+                    notes: notes
+                        .iter()
+                        .map(|&(_, key, start, length, velocity)| Note {
+                            key,
+                            start: start - clip_start,
+                            length,
+                            velocity,
+                        })
+                        .collect(),
+                });
+                changed = true;
+            }
+        }
+        if changed {
             self.push_song();
         }
+    }
+
+    /// The song as it stands, for tests.
+    pub fn song(&self) -> &Song {
+        &self.song
     }
 }
 
@@ -1053,52 +1067,48 @@ impl PengoApp {
             } = event
                 && !(modifiers.ctrl || modifiers.command)
                 && let Some(note) = Self::note_for_key(key)
+                && let Some(selected) = self.rack_ui.selected
             {
-                self.dispatch_note(note, 1.0, pressed);
+                self.dispatch_note(selected, note, 1.0, pressed);
             }
         }
     }
 
-    /// Sends one note on/off to whichever device holds Master Keyboard
-    /// Input (a no-op if none is selected, or it isn't playable), and
+    /// Sends one note on/off to a device (a no-op if it isn't playable), and
     /// records it into the open take if the transport is playing and
     /// armed. Shared by the QWERTY passthrough (`handle_notes`, always
     /// velocity 1.0) and hardware MIDI input (`drain_midi_input`, real
     /// velocity).
-    fn dispatch_note(&mut self, note: u8, velocity: f32, pressed: bool) {
-        let Some(selected) = self.rack_ui.selected else {
-            return;
-        };
+    fn dispatch_note(&mut self, device: DeviceId, note: u8, velocity: f32, pressed: bool) {
         let playable = self
             .rack
-            .device(selected)
+            .device(device)
             .is_some_and(|d| crate::devices::playable(d.kind));
         if !playable {
             return;
         }
         let recording = self.transport.playing && self.transport.record_armed;
         let position = self.transport.position_beats;
-        let via_cv = self.song.tracks.iter().any(|t| t.device == selected && t.via_cv);
+        let via_cv = self.song.tracks.iter().any(|t| t.device == device && t.via_cv);
         let Some(engine) = self.transport.engine_mut() else {
             return;
         };
         if pressed {
             engine.send(if via_cv {
-                engine::Command::SeqNoteOn { device: selected, note, velocity }
+                engine::Command::SeqNoteOn { device, note, velocity }
             } else {
-                engine::Command::NoteOn { device: selected, note, velocity }
+                engine::Command::NoteOn { device, note, velocity }
             });
         } else {
             // Both, so flipping CV while a key is down can't leave it stuck.
-            engine.send(engine::Command::NoteOff { device: selected, note });
-            engine.send(engine::Command::SeqNoteOff { device: selected, note });
+            engine.send(engine::Command::NoteOff { device, note });
+            engine.send(engine::Command::SeqNoteOff { device, note });
         }
         if recording {
-            self.rec_device = Some(selected);
             if pressed {
-                self.rec_active.insert(note, position);
-            } else if let Some(start) = self.rec_active.remove(&note) {
-                self.rec_done.push((note, start, (position - start).max(0.125)));
+                self.rec_active.insert((device, note), (position, velocity));
+            } else if let Some((start, velocity)) = self.rec_active.remove(&(device, note)) {
+                self.rec_done.push((device, note, start, (position - start).max(0.125), velocity));
             }
         }
     }

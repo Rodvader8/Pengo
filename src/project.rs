@@ -379,6 +379,7 @@ mod tests {
             }],
             snap: 0.5, // non-default: must survive the round trip
             via_cv: true, // non-default: must survive the round trip
+            midi_channel: None,
         });
 
         let path = std::env::temp_dir().join("pengo_round_trip.orsn");

@@ -191,6 +191,7 @@ mod tests {
             }],
             snap: crate::song::default_snap(),
             via_cv: false,
+            midi_channel: None,
         });
 
         let path = std::env::temp_dir().join("pengo_midi_import_roundtrip_test.mid");

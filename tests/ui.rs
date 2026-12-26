@@ -56,3 +56,62 @@ fn note_echo_panel_fits() {
     create(&mut harness, "Note Echo");
     shot(&mut harness, "note_echo");
 }
+
+/// A track set to a MIDI channel is played and recorded by that channel
+/// while another device is selected. Real notes through ALSA's Midi Through
+/// port, into samplers with nothing loaded so nothing is heard.
+#[test]
+fn a_midi_channel_plays_its_own_track() {
+    let mut harness = app();
+    harness.run_steps(3);
+    create(&mut harness, "Multi Sampler");
+    create(&mut harness, "Drum Sampler");
+    // The first track takes channel 3; the second stays selected.
+    // Track headers are painted, not widgets, so right-click the first by position.
+    let header = egui::pos2(60.0, 350.0);
+    harness.hover_at(header);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: header,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        });
+    }
+    harness.run_steps(3);
+    harness.get_by_label("Channel 3").click();
+    harness.run_steps(3);
+    shot(&mut harness, "midi_channel");
+    assert_eq!(harness.state().song().tracks[0].midi_channel, Some(2));
+
+    let output = midir::MidiOutput::new("pengo-ui-test").unwrap();
+    let port = output
+        .ports()
+        .into_iter()
+        .find(|p| output.port_name(p).is_ok_and(|n| n.contains("Midi Through")))
+        .expect("ALSA Midi Through port");
+    let mut out = output.connect(&port, "pengo-ui-test").unwrap();
+
+    harness.get_by_label("\u{23fa}").click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    for message in [[0x92, 60, 64], [0x90, 67, 64], [0x82, 60, 0], [0x80, 67, 0]] {
+        out.send(&message).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        harness.run_steps(2);
+    }
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(3);
+
+    let recorded: Vec<Vec<u8>> = harness
+        .state()
+        .song()
+        .tracks
+        .iter()
+        .map(|t| t.clips.iter().flat_map(|c| c.notes.iter().map(|n| n.key)).collect())
+        .collect();
+    assert_eq!(recorded, [vec![60], vec![67]]);
+    let velocity = harness.state().song().tracks[0].clips[0].notes[0].velocity;
+    assert!((velocity - 64.0 / 127.0).abs() < 1e-6, "recorded velocity {velocity}");
+}

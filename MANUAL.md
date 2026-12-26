@@ -68,6 +68,8 @@ One device at a time holds **Master Keyboard Input** (orange outline). Click a d
 
 ### Hardware MIDI input
 
+**MIDI channels.** Right-click a track header to give the track a channel (1-16). Notes, controllers and pitch bend on that channel then play and record that track whatever is selected, so two keyboards, or two zones of one, can play two instruments at once. A channel that no track claims still goes to the selected device.
+
 Pengo auto-connects to the first available MIDI input port on startup. The rack toolbar's **MIDI** button shows the connected port ("MIDI: none" if nothing's connected) - click it to see every currently available port and pick a different one, or Disconnect. A MIDI keyboard sends real velocity (0-127, scaled to 0.0-1.0), unlike the computer keyboard which is always fixed at full velocity - useful for dynamics when recording. Notes work identically to the computer keyboard otherwise: they go to whichever device holds Master Keyboard Input, and are recorded into a take the same way if the transport is playing and armed.
 
 Performance controls from the keyboard also work live:

@@ -46,6 +46,10 @@ pub struct Track {
     /// whatever implicitly drove it before.
     #[serde(default)]
     pub via_cv: bool,
+    /// Hardware MIDI channel (0..15) that plays this track whatever is
+    /// selected. `None`: the track is only played by selecting its device.
+    #[serde(default)]
+    pub midi_channel: Option<u8>,
 }
 
 pub fn default_snap() -> f64 {
@@ -78,6 +82,7 @@ impl Song {
                     clips: Vec::new(),
                     snap: default_snap(),
                     via_cv: false,
+                    midi_channel: None,
                 });
                 changed = true;
             }
