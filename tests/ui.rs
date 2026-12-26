@@ -392,3 +392,32 @@ fn controller_moves_can_be_drawn_and_erased() {
     let left = moves(&harness);
     assert_eq!(left.len(), 4, "{left:?}");
 }
+
+/// Each recorded take is its own undo step.
+#[test]
+fn undo_takes_back_one_recorded_take_at_a_time() {
+    let mut harness = app_stepping(0.02);
+    harness.run_steps(3);
+    create(&mut harness, "Poly Synth");
+    let clips = |h: &Harness<'static, PengoApp>| h.state().song().tracks[0].clips.len();
+    harness.get_by_label("\u{23fa}").click();
+    harness.run_steps(3);
+    for _ in 0..2 {
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(3);
+        harness.key_down(egui::Key::Z);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        harness.run_steps(3);
+        harness.key_up(egui::Key::Z);
+        harness.run_steps(3);
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(3);
+    }
+    assert_eq!(clips(&harness), 2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run_steps(5);
+    assert_eq!(clips(&harness), 1, "one undo, one take");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run_steps(5);
+    assert_eq!(clips(&harness), 0);
+}

@@ -386,7 +386,7 @@ impl PengoApp {
     /// Bounce the song to WAV (Ctrl+E), optionally with per-channel stems
     /// (Ctrl+Shift+E). Renders offline; the live engine is untouched.
     fn export_wav(&mut self, stems: bool) {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(mut path) = rfd::FileDialog::new()
             .add_filter("WAV audio", &["wav"])
             .set_file_name(if stems {
                 "pengo-stems.wav"
@@ -397,6 +397,9 @@ impl PengoApp {
         else {
             return;
         };
+        if path.extension().is_none() {
+            path.set_extension("wav");
+        }
         // Song end: last clip edge, or the loop region for pattern-only
         // songs (drum machines play from the transport, not clips).
         let clips_end = self
@@ -434,13 +437,16 @@ impl PengoApp {
     /// Exports the piano-roll note data (not audio) as a Standard MIDI
     /// File - every track with notes, one MIDI track each.
     fn export_midi_song(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(mut path) = rfd::FileDialog::new()
             .add_filter("MIDI", &["mid", "midi"])
             .set_file_name("pengo-song.mid")
             .save_file()
         else {
             return;
         };
+        if path.extension().is_none() {
+            path.set_extension("mid");
+        }
         match crate::midi_export::export_song(
             &self.rack,
             &self.song,
@@ -472,13 +478,16 @@ impl PengoApp {
             .device(device)
             .map(|d| d.display_name())
             .unwrap_or("track");
-        let Some(path) = rfd::FileDialog::new()
+        let Some(mut path) = rfd::FileDialog::new()
             .add_filter("MIDI", &["mid", "midi"])
             .set_file_name(format!("pengo - {name}.mid"))
             .save_file()
         else {
             return;
         };
+        if path.extension().is_none() {
+            path.set_extension("mid");
+        }
         match crate::midi_export::export_track(
             &self.rack,
             track,
@@ -936,6 +945,7 @@ impl PengoApp {
         let device = take.device;
         match take.finish(&self.record_dir, self.transport.tempo_bpm, end) {
             Ok(Some(done)) => {
+                let before = self.snapshot();
                 if let Some(track) = self.song.track_mut(device) {
                     track.clips.push(Clip {
                         start: done.start,
@@ -944,6 +954,7 @@ impl PengoApp {
                         audio: Some(done.file),
                         controls: Vec::new(),
                     });
+                    self.undo.add_step(before, self.snapshot());
                     self.push_song();
                 }
             }
@@ -1039,8 +1050,13 @@ impl PengoApp {
         }
     }
 
+    fn snapshot(&self) -> crate::undo::Snapshot {
+        crate::undo::Snapshot::capture(&self.rack, &self.song, &self.transport, &self.mixer)
+    }
+
     /// Turn the finished take into a clip on each recorded device's track.
     fn flush_recording(&mut self) {
+        let before = self.snapshot();
         let position = self.transport.position_beats;
         for ((device, key), (start, velocity)) in self.rec_active.drain() {
             self.rec_done.push((device, key, start, (position - start).max(0.125), velocity));
@@ -1086,6 +1102,7 @@ impl PengoApp {
             }
         }
         if changed {
+            self.undo.add_step(before, self.snapshot());
             self.push_song();
         }
     }

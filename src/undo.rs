@@ -124,12 +124,29 @@ impl UndoHistory {
         }
         let before = self.pending.take().unwrap();
         if before != current() {
-            self.undo_stack.push(before);
-            if self.undo_stack.len() > MAX_HISTORY {
-                self.undo_stack.remove(0);
-            }
-            self.redo_stack.clear();
+            self.push(before);
         }
+    }
+
+    /// An edit that doesn't come from a gesture: a recorded take landing in
+    /// the song. A gesture in progress carries on from `after`, so the take
+    /// isn't counted twice.
+    pub fn add_step(&mut self, before: Snapshot, after: Snapshot) {
+        if before == after {
+            return;
+        }
+        self.push(before);
+        if self.pending.is_some() {
+            self.pending = Some(after);
+        }
+    }
+
+    fn push(&mut self, before: Snapshot) {
+        self.undo_stack.push(before);
+        if self.undo_stack.len() > MAX_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
     }
 
     pub fn can_undo(&self) -> bool {
