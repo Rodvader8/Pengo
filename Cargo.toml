@@ -21,3 +21,7 @@ symphonia = { version = "0.6", features = ["mp3", "aiff"] }
 # that VSTGUI-based plugin editors require - see CLAUDE.md item 62.
 vst3-host = { path = "vendor/vst3-host" }
 xcb = "1.7.0"
+
+[dev-dependencies]
+egui_kittest = { version = "0.35", features = ["eframe", "wgpu"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

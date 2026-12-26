@@ -27,3 +27,22 @@ pub fn apply(ctx: &Context) {
     visuals.selection.bg_fill = ACCENT.linear_multiply(0.4);
     ctx.set_visuals(visuals);
 }
+
+/// Orbitron SemiBold (weight 600, instanced from the variable font; SIL
+/// OFL 1.1 - see assets/OFL-Orbitron.txt) - used only for the maker's-mark
+/// credit on device faceplates (widgets::faceplate). Registered as its own
+/// named family so the rest of the UI keeps egui's default fonts.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "orbitron".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/Orbitron-SemiBold.ttf"
+        ))),
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name("orbitron".into()),
+        vec!["orbitron".to_owned()],
+    );
+    ctx.set_fonts(fonts);
+}
