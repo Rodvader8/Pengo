@@ -330,25 +330,45 @@ impl Rack {
 
     /// Connects if the port kinds match and no cycle results. An input can
     /// only have one source; connecting replaces its existing cable.
-    /// Cable a Player's CV/GATE outputs into an instrument's SEQ CV / SEQ GATE
-    /// inputs. Does nothing if the target has no such pair or either jack is
-    /// already taken.
+    /// Cable a new Player into `target`: an instrument's SEQ CV / SEQ GATE
+    /// inputs, or another Player's NOTES IN. Does nothing if the target has
+    /// neither or a jack is already taken.
     pub fn cable_player(&mut self, player: DeviceId, target: DeviceId) {
-        let Some(kind) = self.devices.iter().find(|d| d.id == target).map(|d| d.kind) else {
+        let (Some(from), Some(to)) = (self.device(player).map(|d| d.kind), self.device(target).map(|d| d.kind))
+        else {
             return;
         };
-        let inputs = devices::inputs(kind);
-        let jacks = ["SEQ CV", "SEQ GATE"].map(|name| inputs.iter().position(|p| p.name == name));
-        let [Some(cv), Some(gate)] = jacks else { return };
-        let sends_notes = self.devices.iter().any(|d| d.id == player && devices::sends_notes(d.kind));
-        if [cv, gate].iter().any(|&port| self.connections.iter().any(|c| c.to == InPort { device: target, port })) {
+        let input = |name| devices::inputs(to).iter().position(|p| p.name == name);
+        let output = |name| devices::outputs(from).iter().position(|p| p.name == name);
+        let cables = if devices::is_player(to) {
+            vec![(output("NOTES OUT"), input("NOTES IN"))]
+        } else if devices::sends_notes(from) {
+            vec![(output("NOTES OUT"), input("SEQ CV"))]
+        } else {
+            vec![(output("CV OUT"), input("SEQ CV")), (output("GATE OUT"), input("SEQ GATE"))]
+        };
+        // An instrument needs both of its SEQ jacks, even to use one.
+        if !devices::is_player(to) && (input("SEQ CV").is_none() || input("SEQ GATE").is_none()) {
             return;
         }
-        // A note Player has one jack, NOTES OUT; a CV one has two.
-        let jacks = if sends_notes { 1 } else { 2 };
-        for (out, port) in [cv, gate].into_iter().take(jacks).enumerate() {
-            self.connect(OutPort { device: player, port: out }, InPort { device: target, port });
+        let taken = |port| self.connections.iter().any(|c| c.to == InPort { device: target, port });
+        let both = [input("SEQ CV"), input("SEQ GATE"), input("NOTES IN")];
+        if both.into_iter().flatten().any(taken) {
+            return;
         }
+        for (out, port) in cables {
+            if let (Some(out), Some(port)) = (out, port) {
+                self.connect(OutPort { device: player, port: out }, InPort { device: target, port });
+            }
+        }
+    }
+
+    fn port_name_out(&self, from: OutPort) -> Option<&'static str> {
+        Some(devices::outputs(self.device(from.device)?.kind).get(from.port)?.name)
+    }
+
+    fn port_name_in(&self, to: InPort) -> Option<&'static str> {
+        Some(devices::inputs(self.device(to.device)?.kind).get(to.port)?.name)
     }
 
     pub fn connect(&mut self, from: OutPort, to: InPort) -> bool {
@@ -357,6 +377,10 @@ impl Rack {
             return false;
         };
         if out_kind != in_kind || from.device == to.device {
+            return false;
+        }
+        // NOTES IN only understands notes, not a CV signal.
+        if self.port_name_in(to) == Some("NOTES IN") && self.port_name_out(from) != Some("NOTES OUT") {
             return false;
         }
         let mut next: Vec<Connection> =
@@ -382,7 +406,9 @@ impl Rack {
                     c.to.device == member
                         && combi.members.contains(&c.from.device)
                         && self.device(c.from.device).is_some_and(|d| devices::is_player(d.kind))
-                        && devices::inputs(m.kind).get(c.to.port).is_some_and(|p| p.name.starts_with("SEQ"))
+                        && devices::inputs(m.kind)
+                            .get(c.to.port)
+                            .is_some_and(|p| p.name.starts_with("SEQ") || p.name == "NOTES IN")
                 });
                 if devices::playable(m.kind) && !played {
                     pairs.push((device.id, member));
@@ -528,22 +554,22 @@ impl Rack {
             })
         });
 
-        // Where each note Player's cable leads.
+        // Where each Player's NOTES OUT leads: an instrument or another Player.
         for p in 0..nodes.len() {
-            if !devices::sends_notes(nodes[p].kind) {
+            if !devices::is_player(nodes[p].kind) {
                 continue;
             }
             let player = nodes[p].id;
+            let outputs = devices::outputs(nodes[p].kind);
             let targets: Vec<usize> = self
                 .connections
                 .iter()
-                .filter(|c| c.from.device == player)
-                .filter(|c| {
-                    nodes.iter().find(|n| n.id == c.to.device).is_some_and(|n| {
-                        devices::inputs(n.kind).get(c.to.port).is_some_and(|spec| spec.name == "SEQ CV")
-                    })
+                .filter(|c| c.from.device == player && outputs.get(c.from.port).is_some_and(|s| s.name == "NOTES OUT"))
+                .filter_map(|c| {
+                    let t = nodes.iter().position(|n| n.id == c.to.device)?;
+                    let input = devices::inputs(nodes[t].kind).get(c.to.port)?;
+                    matches!(input.name, "SEQ CV" | "NOTES IN").then_some(t)
                 })
-                .filter_map(|c| nodes.iter().position(|n| n.id == c.to.device))
                 .collect();
             nodes[p].note_targets = targets;
         }
@@ -736,8 +762,9 @@ impl CompiledGraph {
             for (port, idx) in node.out_arena.iter().enumerate() {
                 self.arena[*idx][..frames].copy_from_slice(&node.out_scratch[port][..frames]);
             }
-            // A Combinator is drained even when empty, so nothing queues up.
-            if !node.note_targets.is_empty() || node.kind == DeviceKind::Combinator {
+            // Combinators and Players are drained even with nothing to send
+            // to, so nothing queues up for a cable plugged in later.
+            if node.kind == DeviceKind::Combinator || devices::is_player(node.kind) {
                 self.notes.clear();
                 node.dsp.take_notes(&mut self.notes);
                 // Targets come later in topological order, so they play
@@ -1039,6 +1066,31 @@ mod tests {
         let mut song = crate::song::Song::default();
         song.sync_tracks(&rack);
         assert!(song.tracks.iter().any(|t| t.device == first));
+    }
+
+    #[test]
+    fn players_chain_into_one_another() {
+        for first in [DeviceKind::ScalesChords, DeviceKind::Arpeggiator] {
+            let mut rack = Rack::new();
+            let synth = rack.add_device(DeviceKind::Synth);
+            let echo = rack.add_device(DeviceKind::NoteEcho);
+            let head = rack.add_device(first);
+            rack.cable_player(echo, synth);
+            rack.cable_player(head, echo);
+            let mut cache = SampleCache::default();
+            let mut graph = rack.compile(44100.0, &mut cache);
+            let node = graph.nodes.iter_mut().find(|n| n.id == head).unwrap();
+            node.dsp.note_on(60, 1.0);
+            assert!(render(&mut graph, 2048), "{first:?} should reach the synth through Note Echo");
+        }
+    }
+
+    #[test]
+    fn notes_in_takes_notes_only() {
+        let mut rack = Rack::new();
+        let matrix = rack.add_device(DeviceKind::Matrix);
+        let echo = rack.add_device(DeviceKind::NoteEcho);
+        assert!(!rack.connect(OutPort { device: matrix, port: 0 }, InPort { device: echo, port: 0 }));
     }
 
     #[test]

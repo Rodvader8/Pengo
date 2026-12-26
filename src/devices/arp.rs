@@ -1,12 +1,13 @@
 use super::{Noise, PortKind, PortSpec, note_to_cv};
-use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, NoteEvent, ProcessCtx};
 use crate::widgets;
 use egui::Ui;
 
 // Arpeggiator: Pengo's first Player. It takes notes straight from the keyboard
 // or its own sequencer track (polyphonically, via note_on/note_off), then plays
 // them one at a time out of CV OUT / GATE OUT into an instrument's SEQ CV /
-// SEQ GATE inputs. Follows the transport's beat grid while playing and runs on
+// SEQ GATE inputs. NOTES OUT carries the same pattern as whole notes, for
+// chaining into another Player. Follows the transport's beat grid while playing and runs on
 // its own clock at the song tempo while stopped.
 //
 // Params: 0 mode (see MODES), 1 rate (see RATES), 2 octaves (1..4),
@@ -32,9 +33,10 @@ const RATES: [(&str, f64); 6] = [
 ];
 const MAX_NOTES: usize = 128;
 
-pub static OUTPUTS: [PortSpec; 2] = [
+pub static OUTPUTS: [PortSpec; 3] = [
     PortSpec { name: "CV OUT", kind: PortKind::Cv },
     PortSpec { name: "GATE OUT", kind: PortKind::Cv },
+    PortSpec { name: "NOTES OUT", kind: PortKind::Cv },
 ];
 
 pub fn default_params() -> Vec<f32> {
@@ -129,6 +131,9 @@ pub struct Dsp {
     position: usize,
     /// (note, velocity) being sent.
     current: Option<(u8, f32)>,
+    /// Note currently on at NOTES OUT, and what is waiting to be collected.
+    sounding: Option<u8>,
+    pending: Vec<NoteEvent>,
     shown: (usize, usize),
 }
 
@@ -149,6 +154,8 @@ impl Dsp {
             was_playing: false,
             position: 0,
             current: None,
+            sounding: None,
+            pending: Vec::with_capacity(1024),
             shown: (0, 0),
         }
     }
@@ -241,6 +248,10 @@ impl DeviceDsp for Dsp {
         self.current = None;
     }
 
+    fn take_notes(&mut self, out: &mut Vec<NoteEvent>) {
+        out.append(&mut self.pending);
+    }
+
     fn process(&mut self, _inputs: &[Vec<f32>], outputs: &mut [Vec<f32>], frames: usize, ctx: &ProcessCtx) {
         let (cv_out, gate_out) = outputs.split_at_mut(1);
         if ctx.playing != self.was_playing {
@@ -274,6 +285,16 @@ impl DeviceDsp for Dsp {
             };
             cv_out[0][i] = cv;
             gate_out[0][i] = gate;
+            let note = self.current.filter(|_| gate > 0.0);
+            if note.map(|n| n.0) != self.sounding && self.pending.len() + 2 <= self.pending.capacity() {
+                if let Some(old) = self.sounding {
+                    self.pending.push(NoteEvent { note: old, velocity: 0.0, on: false });
+                }
+                if let Some((note, velocity)) = note {
+                    self.pending.push(NoteEvent { note, velocity, on: true });
+                }
+                self.sounding = note.map(|n| n.0);
+            }
         }
         if !ctx.playing {
             self.free_beats += frames as f64 * beats_per_sample;

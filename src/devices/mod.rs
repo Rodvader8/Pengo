@@ -183,6 +183,9 @@ pub fn preset_slug(kind: DeviceKind) -> &'static str {
 }
 
 /// Can the user play this device with the keyboard (notes routed to it)?
+/// Where one Player takes notes from another's NOTES OUT.
+static NOTES_IN: [PortSpec; 1] = [PortSpec { name: "NOTES IN", kind: PortKind::Cv }];
+
 /// Players that hand whole notes (not CV/Gate) to an instrument.
 pub fn sends_notes(kind: DeviceKind) -> bool {
     matches!(kind, DeviceKind::ScalesChords | DeviceKind::NoteEcho)
@@ -277,7 +280,8 @@ pub fn inputs(kind: DeviceKind) -> &'static [PortSpec] {
         DeviceKind::Compressor => &comp::INPUTS,
         DeviceKind::SpiderCv => &spider_cv::INPUTS,
         DeviceKind::Matrix => &[],
-        DeviceKind::Arpeggiator | DeviceKind::ScalesChords | DeviceKind::NoteEcho | DeviceKind::Combinator | DeviceKind::AudioTrack => &[],
+        DeviceKind::Arpeggiator | DeviceKind::ScalesChords | DeviceKind::NoteEcho => &NOTES_IN,
+        DeviceKind::Combinator | DeviceKind::AudioTrack => &[],
         DeviceKind::Delay | DeviceKind::Reverb | DeviceKind::Eq2 | DeviceKind::GainTool => {
             &STEREO_IN
         }

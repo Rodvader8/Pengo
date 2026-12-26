@@ -339,7 +339,6 @@ Honest list of what's not there yet:
 - **VST3 plugin GUIs are not embedded** - plugins get a generic knob panel (first 64 parameters). GUI embedding is a possible future phase
 - **Audio recording is simple** - default system input only, no monitoring through Pengo, no latency compensation, one take per loop pass
 - Rack cable edits briefly reload any VST3 plugin in the rack (settings survive)
-- **Players can't be chained** into one another
 
 ## A note on legality and content
 

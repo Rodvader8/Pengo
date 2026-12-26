@@ -336,7 +336,7 @@ To use it, click the instrument you want, then CREATE - Arpeggiator. It's cabled
 - **GATE** - how long each note lasts within its step.
 - **HOLD** - keeps playing after you let go. The next chord you press replaces it.
 
-It has its own sequencer track: put held chords in clips there and they're arpeggiated on playback. Output is one note at a time, like any CV/gate connection.
+It has its own sequencer track: put held chords in clips there and they're arpeggiated on playback. Output is one note at a time, like any CV/gate connection. Its third output, **NOTES OUT**, carries the same pattern for feeding another Player.
 
 ### Scales & Chords (player)
 Every key you play is moved to the nearest note of a scale, and can be built into a chord from that scale. Set **KEY**, **SCALE**, **CHORD** (off, triad, 7th, sus2, sus4, power) and **INV** (inversion). The screen shows the notes sounding.
@@ -346,7 +346,10 @@ Click an instrument, then CREATE - Scales & Chords, and it's cabled in. Its one 
 ### Note Echo (player)
 Plays your note, then repeats it. **TIME** sets the gap at the song tempo, **REPEATS** how many, **LEVEL** how loud each one is compared with the last, **PITCH** how many semitones each one climbs or falls, and **GATE** how long each lasts.
 
-It's cabled the same way as Scales & Chords: NOTES OUT to the instrument's SEQ CV input. One Player can't feed another.
+It's cabled the same way as Scales & Chords: NOTES OUT to the instrument's SEQ CV input.
+
+### Chaining Players
+Players can feed one another: Scales & Chords into the Arpeggiator, say, so one key becomes a chord that's then played a note at a time. Click the Player that's already cabled to your instrument, then CREATE the one you want in front of it. The new one takes the keyboard and its NOTES OUT goes into the other's **NOTES IN**. You can cable it by hand on the back of the rack too; NOTES IN only accepts a NOTES OUT.
 
 ### Combinator (instrument)
 Puts several devices together as one instrument or effect. Create it, press
@@ -680,7 +683,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-Audio recording has no input monitoring, punch-in, loop takes or latency compensation, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Players can't be chained into one another.
+Audio recording has no input monitoring, punch-in, loop takes or latency compensation, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track.
 
 ---
 
