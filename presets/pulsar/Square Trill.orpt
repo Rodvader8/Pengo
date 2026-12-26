@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "kind": "Pulsar",
+  "name": "Square Trill",
+  "category": "Modulation",
+  "description": "Hard switching between two values.",
+  "params": [
+    2,
+    4.0,
+    0,
+    1,
+    0.5,
+    2,
+    8.0,
+    0,
+    1,
+    0.25
+  ],
+  "samples": []
+}

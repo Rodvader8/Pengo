@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "ToneGen",
+  "name": "Buzzy Saw",
+  "category": "Test Tone",
+  "description": "Saw drone, a good source for effects and LFOs.",
+  "params": [
+    1.0,
+    110.0,
+    0.3
+  ],
+  "samples": []
+}

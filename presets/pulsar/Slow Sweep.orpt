@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "kind": "Pulsar",
+  "name": "Slow Sweep",
+  "category": "Modulation",
+  "description": "Two very slow waves drifting against each other.",
+  "params": [
+    0,
+    0.08,
+    0,
+    1,
+    1.0,
+    1,
+    0.13,
+    0,
+    1,
+    0.8
+  ],
+  "samples": []
+}

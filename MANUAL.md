@@ -568,7 +568,7 @@ The list is re-read from disk every time you open the browser - nothing is cache
 
 The folder-per-device convention (see `devices::preset_slug` in the source if you're curious about the exact names): `presets/poly_synth/`, `presets/sampler/`, `presets/multi_sampler/`, `presets/drum_sampler/`, `presets/rex/`, `presets/octo_rex/`, `presets/plugin_host/`, `presets/drum_machine/`, `presets/tone_gen/`, `presets/delay/`, `presets/reverb/`, `presets/eq/`, `presets/compressor/`, `presets/line_mixer/`, `presets/line_mixer_12/`, `presets/gain_tool/`, `presets/pulsar/`, `presets/spider_cv/`, `presets/matrix/`, `presets/arpeggiator/`, `presets/scales_chords/`, `presets/note_echo/`, `presets/combinator/`, `presets/audio_track/`.
 
-Delay, Reverb, EQ, Compressor, Arpeggiator, Scales & Chords and Note Echo each come with four starter patches.
+Delay, Reverb, EQ, Compressor, Arpeggiator, Scales & Chords, Note Echo, Drum Machine, Step Sequencer and Dual LFO each come with four starter patches, and the Tone Generator and Gain Tool with three. The mixers, Spider CV, Combinator and Audio Track have none: what they should be set to depends on what you've cabled into them.
 
 Ships with 38 Poly Synth presets in `presets/poly_synth/` (self-contained, no external file references) - the original 18-patch starter bank plus a 20-patch 80s pop/R&B bank (see the Poly Synth section above). The remaining folders start empty for you to fill.
 

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "kind": "GainTool",
+  "name": "Half Volume",
+  "category": "Level",
+  "description": "About 6 dB down.",
+  "params": [
+    0.5
+  ],
+  "samples": []
+}

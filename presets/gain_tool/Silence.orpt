@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "kind": "GainTool",
+  "name": "Silence",
+  "category": "Level",
+  "description": "Fully down, for muting a chain.",
+  "params": [
+    0.0
+  ],
+  "samples": []
+}

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "ToneGen",
+  "name": "Sub Bass Sine",
+  "category": "Test Tone",
+  "description": "Low sine for testing bass response.",
+  "params": [
+    0.0,
+    55.0,
+    0.5
+  ],
+  "samples": []
+}

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "kind": "GainTool",
+  "name": "Boost",
+  "category": "Level",
+  "description": "About 3.5 dB up.",
+  "params": [
+    1.5
+  ],
+  "samples": []
+}

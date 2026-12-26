@@ -473,7 +473,20 @@ mod tests {
     #[test]
     fn factory_patches_all_load() {
         use DeviceKind::*;
-        for kind in [Delay, Reverb, Eq2, Compressor, Arpeggiator, ScalesChords, NoteEcho] {
+        for (kind, expected) in [
+            (Delay, 4),
+            (Reverb, 4),
+            (Eq2, 4),
+            (Compressor, 4),
+            (Arpeggiator, 4),
+            (ScalesChords, 4),
+            (NoteEcho, 4),
+            (DrumMachine, 4),
+            (Matrix, 4),
+            (Pulsar, 4),
+            (ToneGen, 3),
+            (GainTool, 3),
+        ] {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("presets")
                 .join(crate::devices::preset_slug(kind));
@@ -488,7 +501,7 @@ mod tests {
                 assert_eq!(patch.params.len(), crate::devices::default_params(kind).len(), "{path:?}");
                 count += 1;
             }
-            assert_eq!(count, 4, "{dir:?}");
+            assert_eq!(count, expected, "{dir:?}");
         }
     }
 
