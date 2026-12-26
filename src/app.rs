@@ -500,7 +500,7 @@ impl PengoApp {
                                 egui::ComboBox::from_id_salt(("midi_import_kind", i))
                                     .selected_text(devices::name(assignment.kind))
                                     .show_ui(ui, |ui| {
-                                        for &kind in devices::ALL_KINDS.iter().filter(|&&k| devices::playable(k) && k != DeviceKind::Arpeggiator) {
+                                        for &kind in devices::ALL_KINDS.iter().filter(|&&k| devices::playable(k) && !devices::is_player(k)) {
                                             ui.selectable_value(&mut assignment.kind, kind, devices::name(kind));
                                         }
                                     });

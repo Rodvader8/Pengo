@@ -197,8 +197,8 @@ impl RackUi {
                 for &kind in devices::ALL_KINDS {
                     if ui.button(devices::name(kind)).clicked() {
                         let id = rack.add_device(kind);
-                        // A new Arpeggiator plays into the instrument you were on.
-                        if kind == DeviceKind::Arpeggiator
+                        // A new Player plays into the instrument you were on.
+                        if devices::is_player(kind)
                             && let Some(target) = self.selected
                         {
                             rack.cable_player(id, target);

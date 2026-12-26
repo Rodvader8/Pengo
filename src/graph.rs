@@ -222,10 +222,13 @@ impl Rack {
         let inputs = devices::inputs(kind);
         let jacks = ["SEQ CV", "SEQ GATE"].map(|name| inputs.iter().position(|p| p.name == name));
         let [Some(cv), Some(gate)] = jacks else { return };
+        let sends_notes = self.devices.iter().any(|d| d.id == player && devices::sends_notes(d.kind));
         if [cv, gate].iter().any(|&port| self.connections.iter().any(|c| c.to == InPort { device: target, port })) {
             return;
         }
-        for (out, port) in [cv, gate].into_iter().enumerate() {
+        // A note Player has one jack, NOTES OUT; a CV one has two.
+        let jacks = if sends_notes { 1 } else { 2 };
+        for (out, port) in [cv, gate].into_iter().take(jacks).enumerate() {
             self.connect(OutPort { device: player, port: out }, InPort { device: target, port });
         }
     }
@@ -366,6 +369,7 @@ impl Rack {
                 out_arena,
                 seq_override: None,
                 output_peak: (0.0, 0.0),
+                note_targets: Vec::new(),
             });
         }
 
@@ -382,10 +386,31 @@ impl Rack {
             })
         });
 
+        // Where each note Player's cable leads.
+        for p in 0..nodes.len() {
+            if !devices::sends_notes(nodes[p].kind) {
+                continue;
+            }
+            let player = nodes[p].id;
+            let targets: Vec<usize> = self
+                .connections
+                .iter()
+                .filter(|c| c.from.device == player)
+                .filter(|c| {
+                    nodes.iter().find(|n| n.id == c.to.device).is_some_and(|n| {
+                        devices::inputs(n.kind).get(c.to.port).is_some_and(|spec| spec.name == "SEQ CV")
+                    })
+                })
+                .filter_map(|c| nodes.iter().position(|n| n.id == c.to.device))
+                .collect();
+            nodes[p].note_targets = targets;
+        }
+
         Box::new(CompiledGraph {
             nodes,
             arena,
             master,
+            notes: Vec::with_capacity(MAX_NOTE_EVENTS),
         })
     }
 }
@@ -413,7 +438,21 @@ pub fn peak(buf: &[f32]) -> f32 {
     buf.iter().fold(0.0, |m, s| m.max(s.abs()))
 }
 
+/// A note a Player sends on to the instrument its NOTES OUT is cabled into.
+#[derive(Clone, Copy)]
+pub struct NoteEvent {
+    pub note: u8,
+    pub velocity: f32,
+    pub on: bool,
+}
+
+/// Most note events one Player can pass on in a block.
+const MAX_NOTE_EVENTS: usize = 1024;
+
 pub trait DeviceDsp: Send {
+    /// Note Players only: move the notes produced by the last `process`
+    /// into `out`, without growing it.
+    fn take_notes(&mut self, _out: &mut Vec<NoteEvent>) {}
     fn meters(&self) -> Meters {
         [0.0; METERS]
     }
@@ -462,12 +501,15 @@ pub struct CompiledNode {
     /// meter for (currently the two Line Mixers). Read via
     /// `CompiledGraph::nth_kind_output_peak`.
     output_peak: (f32, f32),
+    /// Note Players only: the nodes cabled to NOTES OUT.
+    note_targets: Vec<usize>,
 }
 
 pub struct CompiledGraph {
     pub nodes: Vec<CompiledNode>,
     arena: Vec<Vec<f32>>,
     master: [Option<usize>; HW_INPUTS],
+    notes: Vec<NoteEvent>,
 }
 
 impl CompiledGraph {
@@ -481,11 +523,24 @@ impl CompiledGraph {
                 std::mem::swap(&mut node.dsp, &mut prev.dsp);
             }
         }
+        // Unplugging a note Player mustn't leave its notes ringing.
+        for player in &old.nodes {
+            for &t in &player.note_targets {
+                let target = old.nodes[t].id;
+                let kept = self.nodes.iter().any(|n| {
+                    n.id == player.id && n.note_targets.iter().any(|&t| self.nodes[t].id == target)
+                });
+                if !kept && let Some(node) = self.nodes.iter_mut().find(|n| n.id == target) {
+                    node.dsp.all_notes_off();
+                }
+            }
+        }
     }
 
     /// Renders `frames` (<= MAX_BLOCK) into the arena. RT-safe.
     pub fn process(&mut self, frames: usize, ctx: &ProcessCtx) {
-        for node in &mut self.nodes {
+        for i in 0..self.nodes.len() {
+            let node = &mut self.nodes[i];
             for (port, src) in node.in_arena.iter().enumerate() {
                 match src {
                     Some(idx) => node.in_scratch[port][..frames]
@@ -516,6 +571,23 @@ impl CompiledGraph {
             }
             for (port, idx) in node.out_arena.iter().enumerate() {
                 self.arena[*idx][..frames].copy_from_slice(&node.out_scratch[port][..frames]);
+            }
+            if !node.note_targets.is_empty() {
+                self.notes.clear();
+                node.dsp.take_notes(&mut self.notes);
+                // Targets come later in topological order, so they play
+                // these notes in this same block.
+                for t in 0..self.nodes[i].note_targets.len() {
+                    let target = self.nodes[i].note_targets[t];
+                    let dsp = &mut self.nodes[target].dsp;
+                    for event in &self.notes {
+                        if event.on {
+                            dsp.note_on(event.note, event.velocity);
+                        } else {
+                            dsp.note_off(event.note);
+                        }
+                    }
+                }
             }
         }
     }
@@ -656,6 +728,37 @@ mod tests {
         let mut song = crate::song::Song::default();
         song.sync_tracks(&rack);
         assert!(song.tracks.iter().any(|t| t.device == first));
+    }
+
+    #[test]
+    fn a_note_player_plays_chords_and_unplugging_it_releases_them() {
+        let mut rack = Rack::new();
+        let synth = rack.add_device(DeviceKind::Synth);
+        let chords = rack.add_device(DeviceKind::ScalesChords);
+        rack.cable_player(chords, synth);
+        let mut cache = SampleCache::default();
+        let mut graph = rack.compile(44100.0, &mut cache);
+        let press = |graph: &mut CompiledGraph, on: bool| {
+            let node = graph.nodes.iter_mut().find(|n| n.id == chords).unwrap();
+            if on { node.dsp.note_on(60, 1.0) } else { node.dsp.note_off(60) }
+        };
+        press(&mut graph, true);
+        assert!(render(&mut graph, 2048), "the chord should reach the synth");
+        press(&mut graph, false);
+        for _ in 0..200 {
+            graph.process(2048, &ctx());
+        }
+        assert!(!render(&mut graph, 2048), "and releasing it should end it");
+
+        press(&mut graph, true);
+        graph.process(2048, &ctx());
+        rack.connections.clear();
+        let mut unplugged = rack.compile(44100.0, &mut cache);
+        unplugged.adopt_state(&mut graph);
+        for _ in 0..200 {
+            unplugged.process(2048, &ctx());
+        }
+        assert!(!render(&mut unplugged, 2048));
     }
 
     #[test]

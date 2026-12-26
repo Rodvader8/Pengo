@@ -40,3 +40,11 @@ fn the_app_draws_without_a_window() {
     create(&mut harness, "Arpeggiator");
     shot(&mut harness, "synth_and_arp");
 }
+
+#[test]
+fn scales_and_chords_panel_fits() {
+    let mut harness = app();
+    harness.run_steps(3);
+    create(&mut harness, "Scales & Chords");
+    shot(&mut harness, "scales_chords");
+}

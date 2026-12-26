@@ -7,6 +7,7 @@ use std::path::PathBuf;
 // To add a device: see .claude/skills/add-device.
 
 mod arp;
+mod chords;
 mod comp;
 mod delay;
 mod drum_sampler;
@@ -49,6 +50,7 @@ pub enum DeviceKind {
     SpiderCv,
     Matrix,
     Arpeggiator,
+    ScalesChords,
 }
 
 /// Order shown in the CREATE palette.
@@ -73,6 +75,7 @@ pub const ALL_KINDS: &[DeviceKind] = &[
     DeviceKind::SpiderCv,
     DeviceKind::Matrix,
     DeviceKind::Arpeggiator,
+    DeviceKind::ScalesChords,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -125,6 +128,7 @@ pub fn name(kind: DeviceKind) -> &'static str {
         DeviceKind::SpiderCv => "CV Merger & Splitter",
         DeviceKind::Matrix => "Step Sequencer",
         DeviceKind::Arpeggiator => "Arpeggiator",
+        DeviceKind::ScalesChords => "Scales & Chords",
     }
 }
 
@@ -159,10 +163,21 @@ pub fn preset_slug(kind: DeviceKind) -> &'static str {
         DeviceKind::SpiderCv => "spider_cv",
         DeviceKind::Matrix => "matrix",
         DeviceKind::Arpeggiator => "arpeggiator",
+        DeviceKind::ScalesChords => "scales_chords",
     }
 }
 
 /// Can the user play this device with the keyboard (notes routed to it)?
+/// Players that hand whole notes (not CV/Gate) to an instrument.
+pub fn sends_notes(kind: DeviceKind) -> bool {
+    matches!(kind, DeviceKind::ScalesChords)
+}
+
+/// Devices that take your notes and drive an instrument with them.
+pub fn is_player(kind: DeviceKind) -> bool {
+    kind == DeviceKind::Arpeggiator || sends_notes(kind)
+}
+
 pub fn playable(kind: DeviceKind) -> bool {
     matches!(
         kind,
@@ -175,6 +190,7 @@ pub fn playable(kind: DeviceKind) -> bool {
             | DeviceKind::PluginHost
             | DeviceKind::DrumMachine
             | DeviceKind::Arpeggiator
+            | DeviceKind::ScalesChords
     )
 }
 
@@ -243,7 +259,7 @@ pub fn inputs(kind: DeviceKind) -> &'static [PortSpec] {
         DeviceKind::Compressor => &comp::INPUTS,
         DeviceKind::SpiderCv => &spider_cv::INPUTS,
         DeviceKind::Matrix => &[],
-        DeviceKind::Arpeggiator => &[],
+        DeviceKind::Arpeggiator | DeviceKind::ScalesChords => &[],
         DeviceKind::Delay | DeviceKind::Reverb | DeviceKind::Eq2 | DeviceKind::GainTool => {
             &STEREO_IN
         }
@@ -259,6 +275,7 @@ pub fn outputs(kind: DeviceKind) -> &'static [PortSpec] {
         DeviceKind::Pulsar => &pulsar::OUTPUTS,
         DeviceKind::Matrix => &matrix::OUTPUTS,
         DeviceKind::Arpeggiator => &arp::OUTPUTS,
+        DeviceKind::ScalesChords => &chords::OUTPUTS,
         DeviceKind::SpiderCv => &spider_cv::OUTPUTS,
         _ => &STEREO_OUT,
     }
@@ -286,6 +303,7 @@ pub fn default_params(kind: DeviceKind) -> Vec<f32> {
         DeviceKind::SpiderCv => spider_cv::default_params(),
         DeviceKind::Matrix => matrix::default_params(),
         DeviceKind::Arpeggiator => arp::default_params(),
+        DeviceKind::ScalesChords => chords::default_params(),
     }
 }
 
@@ -293,7 +311,7 @@ pub fn default_params(kind: DeviceKind) -> Vec<f32> {
 /// latest one wins, with no peak hold or fall-off.
 pub fn is_raw_meter(kind: DeviceKind, index: usize) -> bool {
     match kind {
-        DeviceKind::Pulsar | DeviceKind::Matrix | DeviceKind::Arpeggiator => true,
+        DeviceKind::Pulsar | DeviceKind::Matrix | DeviceKind::Arpeggiator | DeviceKind::ScalesChords => true,
         DeviceKind::Delay | DeviceKind::Sampler | DeviceKind::MultiSampler => index == 1 || index == 2,
         DeviceKind::Rex => index == 1,
         DeviceKind::OctoRex => index >= 1,
@@ -330,7 +348,7 @@ pub fn height_units(kind: DeviceKind) -> u32 {
         DeviceKind::Compressor => 2,
         DeviceKind::Pulsar => 2,
         DeviceKind::Matrix => 2,
-        DeviceKind::Arpeggiator => 2,
+        DeviceKind::Arpeggiator | DeviceKind::ScalesChords => 2,
         _ => 1,
     }
 }
@@ -357,6 +375,7 @@ pub fn panel_color(kind: DeviceKind) -> Color32 {
         DeviceKind::SpiderCv => Color32::from_rgb(46, 54, 58),
         DeviceKind::Matrix => Color32::from_rgb(58, 46, 62),
         DeviceKind::Arpeggiator => Color32::from_rgb(44, 66, 66),
+        DeviceKind::ScalesChords => Color32::from_rgb(58, 52, 74),
     }
 }
 
@@ -409,6 +428,7 @@ pub fn front_ui(
         DeviceKind::SpiderCv => spider_cv::front_ui(live, ui),
         DeviceKind::Matrix => matrix::front_ui(params, live, ui, &mut changes),
         DeviceKind::Arpeggiator => arp::front_ui(params, live, ui, &mut changes),
+        DeviceKind::ScalesChords => chords::front_ui(params, live, ui, &mut changes),
     }
     (changes, samples_changed)
 }
@@ -468,6 +488,7 @@ pub fn make_dsp(
         DeviceKind::SpiderCv => Box::new(spider_cv::Dsp::new()),
         DeviceKind::Matrix => Box::new(matrix::Dsp::new(params)),
         DeviceKind::Arpeggiator => Box::new(arp::Dsp::new(params)),
+        DeviceKind::ScalesChords => Box::new(chords::Dsp::new(params)),
     }
 }
 
