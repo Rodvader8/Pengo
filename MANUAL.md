@@ -346,6 +346,29 @@ Plays your note, then repeats it. **TIME** sets the gap at the song tempo, **REP
 
 It's cabled the same way as Scales & Chords: NOTES OUT to the instrument's SEQ CV input. One Player can't feed another.
 
+### Combinator (instrument)
+Puts several devices together as one instrument or effect. Create it, press
+**+ DEVICE** and pick what goes inside. Members get a coloured stripe down
+their left edge. Play the Combinator and every instrument in it sounds, so two
+synths make a layer. A member that another member's Player is cabled into is
+played by that Player instead.
+
+To set up a rotary, right-click a knob on a member and choose **Assign ... to
+Rotary 1-4**. One rotary can drive as many knobs as you like. In the
+Combinator, the two numbers beside each assignment are the values at the
+rotary's left and right ends (swap them to turn the knob backwards), and **x**
+removes it. The rotaries can be automated like any other knob.
+
+**Save Patch** (right-click the Combinator) keeps the members, their sounds,
+the cables between them and the rotaries. Loading it replaces whatever is in
+that Combinator (and any clips on those devices' own tracks) and gives the sound
+free mixer channels. Cables to devices
+outside the Combinator aren't saved.
+
+Deleting a Combinator leaves its members in the rack. A device can be in one
+Combinator at a time, and Combinators don't go inside each other. Buttons and
+menus can't be assigned to a rotary, only knobs you can automate.
+
 ### Hardware Interface (fixed)
 
 Top of the rack. Front: a label, a stereo LED meter showing the final post-master-fader output level (the same figure as the Main Mixer's own master meters, visible here without switching views), and the Pengo logo, which glows orange once the rack has at least one device (off on an empty rack). Rear: the 8 stereo input pairs that feed the Main Mixer, a stereo **RETURN** input and the stereo **SEND** output (see §7). This is where every chain must terminate to be heard.

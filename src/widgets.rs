@@ -130,6 +130,17 @@ pub struct Touch {
     pub log: bool,
     /// The user picked "Automate" rather than moving it.
     pub add_lane: bool,
+    /// The user picked a Combinator rotary (0-based) for this control.
+    pub assign: Option<usize>,
+}
+
+fn member_id() -> egui::Id {
+    egui::Id::new("combinator_member")
+}
+
+/// While set, control menus also offer the Combinator's rotaries.
+pub fn offer_rotaries(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(member_id(), on));
 }
 
 fn touch_id() -> egui::Id {
@@ -158,17 +169,26 @@ pub fn retouch_range(ctx: &egui::Context, min: f32, max: f32, log: bool) {
 /// changed so the caller reports which parameter it is.
 fn track_touch(response: &mut Response, label: &str, min: f32, max: f32, log: bool) {
     let mut add_lane = false;
+    let mut assign = None;
     response.context_menu(|ui| {
         if ui.button(format!("Automate {label}")).clicked() {
             add_lane = true;
             ui.close();
         }
+        if ui.data(|d| d.get_temp(member_id())).unwrap_or(false) {
+            for rotary in 0..crate::devices::combinator::ROTARIES {
+                if ui.button(format!("Assign {label} to Rotary {}", rotary + 1)).clicked() {
+                    assign = Some(rotary);
+                    ui.close();
+                }
+            }
+        }
     });
-    if add_lane {
+    if add_lane || assign.is_some() {
         response.mark_changed();
     }
     if response.changed() {
-        let touch = Touch { label: label.to_string(), min, max, log, add_lane };
+        let touch = Touch { label: label.to_string(), min, max, log, add_lane, assign };
         response.ctx.data_mut(|d| d.insert_temp(touch_id(), touch));
     }
 }

@@ -186,3 +186,52 @@ fn a_knob_can_be_automated() {
     assert!(points.windows(2).all(|p| p[0].0 < p[1].0), "out of order: {points:?}");
     shot(&mut harness, "automation_lane");
 }
+
+#[test]
+fn a_combinator_takes_devices_and_their_knobs() {
+    let mut harness = app();
+    harness.set_size(egui::vec2(1600.0, 1400.0));
+    harness.run_steps(3);
+    create(&mut harness, "Digital Delay");
+    create(&mut harness, "Combinator");
+    harness.get_by_label("+ DEVICE").click();
+    harness.run_steps(3);
+    harness.get_all_by_label("Digital Delay").last().unwrap().click();
+    harness.run_steps(3);
+    shot(&mut harness, "combinator_member");
+
+    let wet = egui::pos2(327.0, 169.0);
+    click_at(&mut harness, wet, egui::PointerButton::Secondary);
+    harness.get_by_label("Assign WET to Rotary 1").click();
+    harness.run_steps(3);
+    shot(&mut harness, "combinator_assigned");
+
+    let combi = |h: &Harness<'static, PengoApp>| {
+        let rack = h.state().rack();
+        rack.devices.iter().find_map(|d| d.combi.clone()).unwrap()
+    };
+    let routes = combi(&harness).routes;
+    assert_eq!((routes.len(), routes[0].param, routes[0].rotary), (1, 2, 0));
+
+    // Turning the rotary turns the Delay's WET with it.
+    let wet_of = |h: &Harness<'static, PengoApp>| h.state().rack().devices[0].params[2];
+    let rotary = egui::pos2(218.0, 281.0);
+    harness.drag_at(rotary);
+    harness.run_steps(2);
+    harness.hover_at(rotary - egui::vec2(0.0, 400.0));
+    harness.run_steps(2);
+    harness.drop_at(rotary - egui::vec2(0.0, 400.0));
+    harness.run_steps(3);
+    shot(&mut harness, "combinator_turned");
+    assert_eq!(wet_of(&harness), 1.0);
+
+    harness.hover_at(egui::pos2(900.0, 180.0));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Default::default(),
+    });
+    harness.run_steps(12);
+    shot(&mut harness, "combinator_panel");
+}

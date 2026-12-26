@@ -437,10 +437,8 @@ impl AudioState {
                     param,
                     value,
                 } => {
-                    if let Some(graph) = &mut self.graph
-                        && let Some(node) = graph.nodes.iter_mut().find(|n| n.id == device)
-                    {
-                        node.dsp.set_param(param, value);
+                    if let Some(graph) = &mut self.graph {
+                        graph.set_param(device, param, value);
                     }
                 }
                 Command::NoteOn {
@@ -472,17 +470,13 @@ impl AudioState {
                     }
                 }
                 Command::PitchBend { device, semitones } => {
-                    if let Some(graph) = &mut self.graph
-                        && let Some(node) = graph.nodes.iter_mut().find(|n| n.id == device)
-                    {
-                        node.dsp.pitch_bend(semitones);
+                    if let Some(graph) = &mut self.graph {
+                        graph.pitch_bend(device, semitones);
                     }
                 }
                 Command::Control { device, cc, value } => {
-                    if let Some(graph) = &mut self.graph
-                        && let Some(node) = graph.nodes.iter_mut().find(|n| n.id == device)
-                    {
-                        node.dsp.control(cc, value);
+                    if let Some(graph) = &mut self.graph {
+                        graph.control(device, cc, value);
                     }
                 }
                 Command::SetMixer {
@@ -525,10 +519,8 @@ impl AudioState {
             let Some(value) = lane.advance(beat) else { continue };
             if lane.device == HARDWARE_ID {
                 self.set_mixer(lane.param / 8, lane.param % 8, value);
-            } else if let Some(graph) = &mut self.graph
-                && let Some(node) = graph.nodes.iter_mut().find(|n| n.id == lane.device)
-            {
-                node.dsp.set_param(lane.param, value);
+            } else if let Some(graph) = &mut self.graph {
+                graph.set_param(lane.device, lane.param, value);
             }
         }
         self.song = Some(song);

@@ -1,4 +1,9 @@
-use crate::graph::{MIXER_CHANNELS, Rack};
+use crate::devices::DeviceKind;
+use crate::devices::combinator::Route;
+use crate::graph::{
+    Connection, DeviceId, HARDWARE_ID, InPort, MIXER_CHANNELS, OutPort, RETURN_PORT, Rack,
+    RackDevice,
+};
 use crate::song::Song;
 use std::path::Path;
 
@@ -104,6 +109,21 @@ pub struct PatchRef<'a> {
     /// Plugin Host only: the plugin's own state blob (base64), fetched from
     /// the live instance at save time. See `RackDevice::plugin_state`.
     pub plugin_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combi: Option<CombiPatch>,
+}
+
+/// What a Combinator patch carries besides its own rotaries: the devices
+/// inside it, how they're cabled and what the rotaries drive. Device ids are
+/// the ones at save time; loading hands out new ones.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct CombiPatch {
+    pub members: Vec<RackDevice>,
+    /// Cables between members.
+    pub cables: Vec<Connection>,
+    /// Cables from members to the mixer.
+    pub mixed: Vec<Connection>,
+    pub routes: Vec<Route>,
 }
 
 #[derive(serde::Deserialize)]
@@ -122,9 +142,50 @@ pub struct Patch {
     pub samples: Vec<Option<std::path::PathBuf>>,
     #[serde(default)]
     pub plugin_state: Option<String>,
+    #[serde(default)]
+    pub combi: Option<CombiPatch>,
 }
 
-pub fn save_patch(device: &crate::graph::RackDevice, path: &Path) -> Result<(), String> {
+pub fn save_patch(device: &RackDevice, path: &Path) -> Result<(), String> {
+    write_patch(device, None, path)
+}
+
+/// Save a device from the rack. A Combinator takes its members with it.
+pub fn save_device_patch(rack: &Rack, id: DeviceId, path: &Path) -> Result<(), String> {
+    let device = rack.device(id).ok_or("device is no longer in the rack")?;
+    let combi = device.combi.as_ref().map(|combi| {
+        let inside = |id| combi.members.contains(&id);
+        let mut members: Vec<RackDevice> =
+            combi.members.iter().filter_map(|&m| rack.device(m)).cloned().collect();
+        for member in members.iter_mut().filter(|m| m.kind == DeviceKind::PluginHost) {
+            member.plugin_state =
+                crate::plugin_host::state_b64(member.id).or(member.plugin_state.take());
+        }
+        CombiPatch {
+            members,
+            cables: rack
+                .connections
+                .iter()
+                .filter(|c| inside(c.from.device) && inside(c.to.device))
+                .copied()
+                .collect(),
+            mixed: rack
+                .connections
+                .iter()
+                .filter(|c| {
+                    inside(c.from.device)
+                        && c.to.device == HARDWARE_ID
+                        && c.to.port < RETURN_PORT
+                })
+                .copied()
+                .collect(),
+            routes: combi.routes.clone(),
+        }
+    });
+    write_patch(device, combi, path)
+}
+
+fn write_patch(device: &RackDevice, combi: Option<CombiPatch>, path: &Path) -> Result<(), String> {
     let patch = PatchRef {
         version: VERSION,
         kind: device.kind,
@@ -138,6 +199,7 @@ pub fn save_patch(device: &crate::graph::RackDevice, path: &Path) -> Result<(), 
         plugin_state: (device.kind == crate::devices::DeviceKind::PluginHost)
             .then(|| crate::plugin_host::state_b64(device.id))
             .flatten(),
+        combi,
     };
     let json = serde_json::to_string_pretty(&patch).map_err(|e| e.to_string())?;
     std::fs::write(path, json).map_err(|e| e.to_string())
@@ -153,6 +215,80 @@ pub fn load_patch(path: &Path) -> Result<Patch, String> {
         ));
     }
     Ok(patch)
+}
+
+/// Load a patch into a rack device. A Combinator's members are replaced by
+/// the patch's, cabled as they were and given free mixer channels.
+pub fn apply_patch_in(rack: &mut Rack, id: DeviceId, mut patch: Patch) -> Result<(), String> {
+    let inside = patch.combi.take();
+    let device = rack
+        .devices
+        .iter_mut()
+        .find(|d| d.id == id)
+        .ok_or("device is no longer in the rack")?;
+    apply_patch(device, patch)?;
+    let old = match &device.combi {
+        Some(combi) => combi.members.clone(),
+        None => return Ok(()),
+    };
+    for member in old {
+        rack.remove_device(member);
+    }
+    let Some(inside) = inside else { return Ok(()) };
+
+    let mut ids = std::collections::HashMap::new();
+    for mut member in inside.members {
+        if member.kind == DeviceKind::Combinator {
+            continue;
+        }
+        let new = rack.add_device(member.kind);
+        ids.insert(member.id, new);
+        member.id = new;
+        let defaults = crate::devices::default_params(member.kind);
+        if member.params.len() < defaults.len() {
+            member.params.extend_from_slice(&defaults[member.params.len()..]);
+        }
+        member.samples.resize(crate::devices::sample_slots(member.kind), None);
+        if let Some(slot) = rack.devices.iter_mut().find(|d| d.id == new) {
+            *slot = member;
+        }
+        rack.add_to_combi(id, new);
+    }
+    // `add_device` patched each one straight to the mixer; redo the saved
+    // cabling instead.
+    rack.connections.retain(|c| !ids.values().any(|&new| c.from.device == new));
+    for cable in inside.cables {
+        if let (Some(&from), Some(&to)) = (ids.get(&cable.from.device), ids.get(&cable.to.device)) {
+            rack.connect(
+                OutPort { device: from, port: cable.from.port },
+                InPort { device: to, port: cable.to.port },
+            );
+        }
+    }
+    let mut channels = std::collections::HashMap::new();
+    for cable in inside.mixed {
+        let Some(&from) = ids.get(&cable.from.device) else { continue };
+        let channel = *channels.entry(cable.to.port / 2).or_insert_with(|| {
+            (0..MIXER_CHANNELS).find(|ch| {
+                !rack
+                    .connections
+                    .iter()
+                    .any(|c| c.to.device == HARDWARE_ID && c.to.port / 2 == *ch)
+            })
+        });
+        if let Some(channel) = channel {
+            rack.connect(
+                OutPort { device: from, port: cable.from.port },
+                InPort { device: HARDWARE_ID, port: channel * 2 + cable.to.port % 2 },
+            );
+        }
+    }
+    for route in inside.routes {
+        if let Some(&device) = ids.get(&route.device) {
+            rack.assign_rotary(Route { device, ..route });
+        }
+    }
+    Ok(())
 }
 
 /// Apply a loaded patch to a device (kinds must match). Pads params for
@@ -443,5 +579,97 @@ impl Project {
             ));
         }
         Ok(project)
+    }
+}
+
+
+#[cfg(test)]
+mod combinator_tests {
+    use super::*;
+    use crate::devices::combinator::Route;
+
+    fn route(device: DeviceId, rotary: usize, min: f32, max: f32) -> Route {
+        Route { rotary, device, param: 0, label: "x".into(), min, max, log: false }
+    }
+
+    /// A Combinator holding a Delay-fed synth plus a second synth.
+    fn stack() -> (Rack, DeviceId, [DeviceId; 3]) {
+        let mut rack = Rack::new();
+        let combi = rack.add_device(DeviceKind::Combinator);
+        let a = rack.add_device(DeviceKind::Synth);
+        let b = rack.add_device(DeviceKind::Synth);
+        let fx = rack.add_device(DeviceKind::Delay);
+        for id in [a, b, fx] {
+            assert!(rack.add_to_combi(combi, id));
+        }
+        rack.connections.retain(|c| c.from.device != a && c.from.device != fx);
+        for port in 0..2 {
+            assert!(rack.connect(OutPort { device: a, port }, InPort { device: fx, port }));
+            assert!(rack.connect(
+                OutPort { device: fx, port },
+                InPort { device: HARDWARE_ID, port: 4 + port },
+            ));
+        }
+        (rack, combi, [a, b, fx])
+    }
+
+    #[test]
+    fn a_device_is_in_one_combinator_and_they_dont_nest() {
+        let (mut rack, combi, [a, ..]) = stack();
+        let other = rack.add_device(DeviceKind::Combinator);
+        assert!(!rack.add_to_combi(other, a));
+        assert!(!rack.add_to_combi(other, combi));
+        assert!(rack.assign_rotary(route(a, 0, 0.0, 1.0)));
+        rack.remove_device(a);
+        let held = rack.device(combi).unwrap().combi.as_ref().unwrap();
+        assert!(!held.members.contains(&a) && held.routes.is_empty());
+    }
+
+    #[test]
+    fn a_rotary_moves_every_control_assigned_to_it() {
+        let (mut rack, combi, [a, b, _]) = stack();
+        rack.assign_rotary(route(a, 1, 0.0, 1.0));
+        rack.assign_rotary(route(b, 1, 1.0, 0.0));
+        rack.turn_rotary(combi, 1, 0.25);
+        assert_eq!(rack.device(a).unwrap().params[0], 0.25);
+        assert_eq!(rack.device(b).unwrap().params[0], 0.75);
+    }
+
+    #[test]
+    fn a_patch_brings_back_the_members_cabling_and_rotaries() {
+        let (mut rack, combi, [a, _, fx]) = stack();
+        rack.assign_rotary(route(fx, 2, 0.1, 0.9));
+        rack.devices.iter_mut().find(|d| d.id == a).unwrap().params[0] = 0.5;
+        let path = std::env::temp_dir().join(format!("pengo_combi_{}.orpt", std::process::id()));
+        save_device_patch(&rack, combi, &path).unwrap();
+
+        let mut fresh = Rack::new();
+        // Something already on mixer channel 1.
+        fresh.add_device(DeviceKind::Synth);
+        let target = fresh.add_device(DeviceKind::Combinator);
+        // Loading twice replaces the members rather than stacking them.
+        for _ in 0..2 {
+            apply_patch_in(&mut fresh, target, load_patch(&path).unwrap()).unwrap();
+        }
+        std::fs::remove_file(&path).ok();
+
+        let held = fresh.device(target).unwrap().combi.clone().unwrap();
+        assert_eq!(held.members.len(), 3);
+        assert_eq!(fresh.devices.len(), 5);
+        let [new_a, new_b, new_fx] = held.members[..] else { unreachable!() };
+        assert_eq!(fresh.device(new_a).unwrap().params[0], 0.5);
+        assert_eq!(held.routes, [Route { device: new_fx, ..route(fx, 2, 0.1, 0.9) }]);
+        let to_mixer = |from| {
+            fresh
+                .connections
+                .iter()
+                .filter(|c| c.from.device == from && c.to.device == HARDWARE_ID)
+                .count()
+        };
+        assert_eq!((to_mixer(new_a), to_mixer(new_b), to_mixer(new_fx)), (0, 2, 2));
+        assert!(fresh.connections.contains(&Connection {
+            from: OutPort { device: new_a, port: 0 },
+            to: InPort { device: new_fx, port: 0 },
+        }));
     }
 }

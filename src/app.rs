@@ -597,9 +597,7 @@ impl PengoApp {
             if let Some(patch_path) = &assignment.patch {
                 match project::load_patch(patch_path) {
                     Ok(patch) => {
-                        if let Some(d) = self.rack.devices.iter_mut().find(|d| d.id == device)
-                            && let Err(err) = project::apply_patch(d, patch)
-                        {
+                        if let Err(err) = project::apply_patch_in(&mut self.rack, device, patch) {
                             crate::widgets::error_box("Patch not applied", &err);
                         }
                     }
@@ -798,7 +796,18 @@ impl PengoApp {
     /// Send the engine the on-screen value of each control, undoing whatever
     /// automation last set it to.
     fn restore_controls(&mut self, keys: &[(DeviceId, usize)]) {
-        for &(device, param) in keys {
+        // A Combinator rotary also moves what it drives, so those controls go
+        // back afterwards.
+        let driven: Vec<(DeviceId, usize)> = keys
+            .iter()
+            .flat_map(|&(device, rotary)| {
+                let routes = self.rack.device(device).and_then(|d| d.combi.as_ref());
+                routes.into_iter().flat_map(move |c| {
+                    c.routes.iter().filter(move |r| r.rotary == rotary).map(|r| (r.device, r.param))
+                })
+            })
+            .collect();
+        for &(device, param) in keys.iter().chain(&driven) {
             let command = if device == HARDWARE_ID {
                 self.mixer.value_mut(param).map(|v| engine::Command::SetMixer {
                     channel: param / 8,
@@ -893,6 +902,11 @@ impl PengoApp {
         if changed {
             self.push_song();
         }
+    }
+
+    /// The rack, for the windowless UI tests.
+    pub fn rack(&self) -> &Rack {
+        &self.rack
     }
 
     /// The song as it stands, for tests.

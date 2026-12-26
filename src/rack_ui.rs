@@ -1,4 +1,5 @@
 use crate::graph::Meters;
+use crate::devices::combinator::{self, Route};
 use crate::devices::{self, DeviceKind, PortKind};
 use crate::engine::EngineHandle;
 use crate::graph::{DeviceId, HARDWARE_ID, InPort, OutPort, Rack};
@@ -541,7 +542,7 @@ impl RackUi {
                             if path.extension().is_none() {
                                 path.set_extension(crate::project::PATCH_EXTENSION);
                             }
-                            match crate::project::save_patch(device, &path) {
+                            match crate::project::save_device_patch(rack, id, &path) {
                                 Ok(()) => set_patch_name(rack, id, stem_of(&path)),
                                 Err(err) => widgets::error_box("Patch save failed", &err),
                             }
@@ -605,6 +606,12 @@ impl RackUi {
             && let Some(device) = rack.devices.iter_mut().find(|d| d.id == id)
         {
             device.collapsed = !device.collapsed;
+        }
+
+        // Stripe marking a Combinator's members.
+        if id.is_some_and(|id| rack.combi_of(id).is_some()) {
+            let stripe = Rect::from_min_size(device_rect.left_top(), vec2(5.0, device_rect.height()));
+            ui.painter().rect_filled(stripe, 0.0, theme::ACCENT);
         }
 
         // Master Keyboard Input indicator.
@@ -840,14 +847,14 @@ fn apply_loaded_patch(rack: &mut Rack, id: DeviceId, path: &std::path::Path, out
             // Prefer the patch's metadata name (preset banks fill it); fall
             // back to the filename.
             let display = if patch.name.is_empty() { stem_of(path) } else { patch.name.clone() };
-            if let Some(device) = rack.devices.iter_mut().find(|d| d.id == id) {
-                match crate::project::apply_patch(device, patch) {
-                    Ok(()) => {
+            match crate::project::apply_patch_in(rack, id, patch) {
+                Ok(()) => {
+                    if let Some(device) = rack.devices.iter_mut().find(|d| d.id == id) {
                         device.patch_name = Some(display);
-                        out.topology_changed = true;
                     }
-                    Err(err) => widgets::error_box("Patch not applied", &err),
+                    out.topology_changed = true;
                 }
+                Err(err) => widgets::error_box("Patch not applied", &err),
             }
         }
         Err(err) => widgets::error_box("Patch load failed", &err),
@@ -922,7 +929,11 @@ fn front_content(
                 });
             });
         }
+        Some(id) if rack.device(id).is_some_and(|d| d.combi.is_some()) => {
+            combinator_content(ui, rack, id, out);
+        }
         Some(id) => {
+            let member = rack.combi_of(id).is_some();
             let device = rack
                 .devices
                 .iter_mut()
@@ -932,6 +943,7 @@ fn front_content(
             let kind = device.kind;
             let before = device.params.clone();
             widgets::take_touch(ui.ctx());
+            widgets::offer_rotaries(ui.ctx(), member);
             let (changes, samples_changed) = devices::front_ui(
                 kind,
                 id,
@@ -943,9 +955,27 @@ fn front_content(
                 ui,
             );
             let touch = widgets::take_touch(ui.ctx());
-            // Asking for a lane re-reports the value; that isn't an edit.
-            let edited = !changes.is_empty() && !touch.as_ref().is_some_and(|t| t.add_lane);
+            widgets::offer_rotaries(ui.ctx(), false);
+            // Asking for a lane or a rotary re-reports the value; that isn't
+            // an edit.
+            let edited = !changes.is_empty()
+                && !touch.as_ref().is_some_and(|t| t.add_lane || t.assign.is_some());
+            let mut assigned = None;
             for (param, value) in changes {
+                if let Some(control) = &touch
+                    && let Some(rotary) = control.assign
+                {
+                    assigned = Some(Route {
+                        rotary,
+                        device: id,
+                        param,
+                        label: control.label.clone(),
+                        min: control.min,
+                        max: control.max,
+                        log: control.log,
+                    });
+                    continue;
+                }
                 out.param_changes.push((id, param, value));
                 if let Some(control) = &touch {
                     let old = before.get(param).copied().unwrap_or(value);
@@ -964,8 +994,62 @@ fn front_content(
             if samples_changed || edited {
                 device.patch_dirty = true;
             }
+            if let Some(route) = assigned
+                && rack.assign_rotary(route)
+            {
+                out.topology_changed = true;
+            }
         }
     }
+}
+
+fn combinator_content(ui: &mut Ui, rack: &mut Rack, id: DeviceId, out: &mut RackOutput) {
+    let device = rack.device(id).expect("device exists");
+    let mut params = device.params.clone();
+    let mut combi = device.combi.clone().unwrap_or_default();
+    let named = |d: &crate::graph::RackDevice| (d.id, d.display_name().to_string());
+    let members: Vec<_> = combi.members.iter().filter_map(|&m| rack.device(m)).map(named).collect();
+    let candidates: Vec<_> = rack
+        .devices
+        .iter()
+        .filter(|d| d.combi.is_none() && rack.combi_of(d.id).is_none())
+        .map(named)
+        .collect();
+
+    widgets::take_touch(ui.ctx());
+    let panel = combinator::front_ui(&mut params, &mut combi, &members, &candidates, ui);
+    let touch = widgets::take_touch(ui.ctx());
+
+    let Some(device) = rack.devices.iter_mut().find(|d| d.id == id) else { return };
+    let before = std::mem::replace(&mut device.params, params);
+    device.combi = Some(combi.clone());
+    let edited = panel.edited || panel.add.is_some() || panel.remove.is_some();
+    if edited || (!panel.turned.is_empty() && !touch.as_ref().is_some_and(|t| t.add_lane)) {
+        device.patch_dirty = true;
+    }
+    for (rotary, value) in panel.turned {
+        out.param_changes.push((id, rotary, value));
+        if let Some(control) = &touch {
+            let old = before.get(rotary).copied().unwrap_or(value);
+            let control = control.clone();
+            out.touched.push(Touched { device: id, param: rotary, old, value, control });
+        }
+        // The engine passes it on to the sound; this keeps the knobs and the
+        // saved project in step.
+        rack.turn_rotary(id, rotary, value);
+    }
+    if let Some(member) = panel.add {
+        rack.add_to_combi(id, member);
+    }
+    if let Some(member) = panel.remove {
+        rack.remove_from_combi(member);
+    }
+    if let Some(folded) = panel.fold {
+        for d in rack.devices.iter_mut().filter(|d| combi.members.contains(&d.id)) {
+            d.collapsed = folded;
+        }
+    }
+    out.topology_changed |= edited;
 }
 
 fn cable_color(kind: PortKind) -> Color32 {

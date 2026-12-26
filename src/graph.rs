@@ -1,3 +1,4 @@
+use crate::devices::combinator::{Combi, Route};
 use crate::devices::{self, DeviceKind, PortKind};
 
 // Rack model (UI side) and the compiled audio graph that gets swapped onto
@@ -120,6 +121,9 @@ pub struct RackDevice {
     /// identity, deliberately NOT part of patches. `None` = stock name.
     #[serde(default)]
     pub custom_name: Option<String>,
+    /// Combinator only: what it holds and what its rotaries drive.
+    #[serde(default)]
+    pub combi: Option<Combi>,
 }
 
 impl RackDevice {
@@ -217,6 +221,7 @@ impl Rack {
             collapsed: false,
             plugin_state: None,
             custom_name: None,
+            combi: (kind == DeviceKind::Combinator).then(Combi::default),
         });
 
         // Auto-route to the first completely free mixer channel pair.
@@ -259,6 +264,68 @@ impl Rack {
         self.devices.retain(|d| d.id != id);
         self.connections
             .retain(|c| c.from.device != id && c.to.device != id);
+        self.remove_from_combi(id);
+    }
+
+    /// The Combinator holding this device, if any.
+    pub fn combi_of(&self, member: DeviceId) -> Option<DeviceId> {
+        self.devices
+            .iter()
+            .find(|d| d.combi.as_ref().is_some_and(|c| c.members.contains(&member)))
+            .map(|d| d.id)
+    }
+
+    /// Put a device in a Combinator. A device is in at most one, and
+    /// Combinators don't nest.
+    pub fn add_to_combi(&mut self, combi: DeviceId, member: DeviceId) -> bool {
+        if self.combi_of(member).is_some() || self.device(member).is_none_or(|d| d.combi.is_some()) {
+            return false;
+        }
+        let Some(c) = self.devices.iter_mut().find(|d| d.id == combi).and_then(|d| d.combi.as_mut())
+        else {
+            return false;
+        };
+        c.members.push(member);
+        true
+    }
+
+    pub fn remove_from_combi(&mut self, member: DeviceId) {
+        for c in self.devices.iter_mut().filter_map(|d| d.combi.as_mut()) {
+            c.members.retain(|&m| m != member);
+            c.routes.retain(|r| r.device != member);
+        }
+    }
+
+    /// Point a member control at a rotary (0-based). A control follows one
+    /// rotary at a time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn assign_rotary(&mut self, route: Route) -> bool {
+        let Some(combi) = self.combi_of(route.device) else { return false };
+        let Some(c) = self.devices.iter_mut().find(|d| d.id == combi).and_then(|d| d.combi.as_mut())
+        else {
+            return false;
+        };
+        c.routes.retain(|r| (r.device, r.param) != (route.device, route.param));
+        c.routes.push(route);
+        true
+    }
+
+    /// Carry a rotary position through to the member controls it drives.
+    pub fn turn_rotary(&mut self, combi: DeviceId, rotary: usize, position: f32) {
+        let Some(routes) = self.device(combi).and_then(|d| d.combi.as_ref()).map(|c| c.routes.clone())
+        else {
+            return;
+        };
+        for route in routes.iter().filter(|r| r.rotary == rotary) {
+            if let Some(value) = self
+                .devices
+                .iter_mut()
+                .find(|d| d.id == route.device)
+                .and_then(|d| d.params.get_mut(route.param))
+            {
+                *value = route.value(position);
+            }
+        }
     }
 
     /// Connects if the port kinds match and no cycle results. An input can
@@ -302,6 +369,29 @@ impl Rack {
         true
     }
 
+    /// (Combinator, member) pairs for the members notes are handed to: the
+    /// instruments and Players, except those another member already plays
+    /// through a cable.
+    fn combi_targets(&self) -> Vec<(DeviceId, DeviceId)> {
+        let mut pairs = Vec::new();
+        for device in &self.devices {
+            let Some(combi) = &device.combi else { continue };
+            for &member in &combi.members {
+                let Some(m) = self.device(member) else { continue };
+                let played = self.connections.iter().any(|c| {
+                    c.to.device == member
+                        && combi.members.contains(&c.from.device)
+                        && self.device(c.from.device).is_some_and(|d| devices::is_player(d.kind))
+                        && devices::inputs(m.kind).get(c.to.port).is_some_and(|p| p.name.starts_with("SEQ"))
+                });
+                if devices::playable(m.kind) && !played {
+                    pairs.push((device.id, member));
+                }
+            }
+        }
+        pairs
+    }
+
     /// Removes every cable touching the given jack.
     pub fn disconnect_jack(&mut self, device: DeviceId, is_input: bool, port: usize) {
         self.connections.retain(|c| {
@@ -324,7 +414,10 @@ impl Rack {
     ) -> Box<CompiledGraph> {
         // Kahn topological sort over real devices.
         let ids: Vec<DeviceId> = self.devices.iter().map(|d| d.id).collect();
-        let edges = signal_edges(&self.connections);
+        let mut edges = signal_edges(&self.connections);
+        // A Combinator plays its members, so it has to run before them.
+        let combi_targets = self.combi_targets();
+        edges.extend(combi_targets.iter().copied());
         let mut in_degree: Vec<usize> = ids
             .iter()
             .map(|&id| edges.iter().filter(|e| e.1 == id).count())
@@ -401,7 +494,25 @@ impl Rack {
                 seq_override: None,
                 output_peak: (0.0, 0.0),
                 note_targets: Vec::new(),
+                routes: Vec::new(),
             });
+        }
+
+        for c in 0..nodes.len() {
+            let Some(combi) = self.device(nodes[c].id).and_then(|d| d.combi.as_ref()) else { continue };
+            let index = |id: DeviceId| nodes.iter().position(|n| n.id == id);
+            let targets: Vec<usize> = combi_targets
+                .iter()
+                .filter(|t| t.0 == nodes[c].id)
+                .filter_map(|t| index(t.1))
+                .collect();
+            let routes: Vec<(usize, usize, Route)> = combi
+                .routes
+                .iter()
+                .filter_map(|r| Some((r.rotary, index(r.device)?, r.clone())))
+                .collect();
+            nodes[c].note_targets = targets;
+            nodes[c].routes = routes;
         }
 
         let master = std::array::from_fn(|port| {
@@ -542,6 +653,8 @@ pub struct CompiledNode {
     output_peak: (f32, f32),
     /// Note Players only: the nodes cabled to NOTES OUT.
     note_targets: Vec<usize>,
+    /// Combinator only: (rotary, node, route) for each assigned control.
+    routes: Vec<(usize, usize, Route)>,
 }
 
 pub struct CompiledGraph {
@@ -620,7 +733,8 @@ impl CompiledGraph {
             for (port, idx) in node.out_arena.iter().enumerate() {
                 self.arena[*idx][..frames].copy_from_slice(&node.out_scratch[port][..frames]);
             }
-            if !node.note_targets.is_empty() {
+            // A Combinator is drained even when empty, so nothing queues up.
+            if !node.note_targets.is_empty() || node.kind == DeviceKind::Combinator {
                 self.notes.clear();
                 node.dsp.take_notes(&mut self.notes);
                 // Targets come later in topological order, so they play
@@ -636,6 +750,48 @@ impl CompiledGraph {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    fn node_index(&self, device: DeviceId) -> Option<usize> {
+        self.nodes.iter().position(|n| n.id == device)
+    }
+
+    /// Changes one control. A Combinator rotary passes through to the
+    /// controls assigned to it. RT-safe.
+    pub fn set_param(&mut self, device: DeviceId, param: usize, value: f32) {
+        let Some(i) = self.node_index(device) else { return };
+        self.nodes[i].dsp.set_param(param, value);
+        for r in 0..self.nodes[i].routes.len() {
+            let (rotary, target, ref route) = self.nodes[i].routes[r];
+            if rotary == param {
+                let (param, value) = (route.param, route.value(value));
+                self.nodes[target].dsp.set_param(param, value);
+            }
+        }
+    }
+
+    /// Pitch bend, passed on to a Combinator's members. RT-safe.
+    pub fn pitch_bend(&mut self, device: DeviceId, semitones: f32) {
+        let Some(i) = self.node_index(device) else { return };
+        self.nodes[i].dsp.pitch_bend(semitones);
+        if self.nodes[i].kind == DeviceKind::Combinator {
+            for t in 0..self.nodes[i].note_targets.len() {
+                let target = self.nodes[i].note_targets[t];
+                self.nodes[target].dsp.pitch_bend(semitones);
+            }
+        }
+    }
+
+    /// MIDI controller, passed on to a Combinator's members. RT-safe.
+    pub fn control(&mut self, device: DeviceId, cc: u8, value: f32) {
+        let Some(i) = self.node_index(device) else { return };
+        self.nodes[i].dsp.control(cc, value);
+        if self.nodes[i].kind == DeviceKind::Combinator {
+            for t in 0..self.nodes[i].note_targets.len() {
+                let target = self.nodes[i].note_targets[t];
+                self.nodes[target].dsp.control(cc, value);
             }
         }
     }
@@ -674,8 +830,15 @@ impl CompiledGraph {
     /// a newer note simply replaces whatever was held (last-note
     /// priority), same as real analog CV/Gate hardware.
     pub fn seq_note_on(&mut self, device: DeviceId, note: u8, velocity: f32) {
-        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == device) {
-            node.seq_override = Some((note, velocity.clamp(0.0, 1.0)));
+        let Some(i) = self.node_index(device) else { return };
+        // A Combinator has no CV inputs of its own: hold its members'.
+        if self.nodes[i].kind == DeviceKind::Combinator {
+            for t in 0..self.nodes[i].note_targets.len() {
+                let target = self.nodes[i].note_targets[t];
+                self.nodes[target].seq_override = Some((note, velocity.clamp(0.0, 1.0)));
+            }
+        } else {
+            self.nodes[i].seq_override = Some((note, velocity.clamp(0.0, 1.0)));
         }
     }
 
@@ -685,10 +848,19 @@ impl CompiledGraph {
     /// superseded is correctly a no-op rather than wrongly killing the
     /// newer one.
     pub fn seq_note_off(&mut self, device: DeviceId, note: u8) {
-        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == device)
-            && node.seq_override.is_some_and(|(held, _)| held == note)
-        {
-            node.seq_override = None;
+        let Some(i) = self.node_index(device) else { return };
+        let release = |node: &mut CompiledNode| {
+            if node.seq_override.is_some_and(|(held, _)| held == note) {
+                node.seq_override = None;
+            }
+        };
+        if self.nodes[i].kind == DeviceKind::Combinator {
+            for t in 0..self.nodes[i].note_targets.len() {
+                let target = self.nodes[i].note_targets[t];
+                release(&mut self.nodes[target]);
+            }
+        } else {
+            release(&mut self.nodes[i]);
         }
     }
 
@@ -971,5 +1143,106 @@ mod tests {
             graph.process(512, &ctx());
         }
         assert!(!render(&mut graph, 512), "clear_seq_notes should release everything");
+    }
+}
+
+#[cfg(test)]
+mod combinator_tests {
+    use super::*;
+    use crate::sample::SampleCache;
+
+    fn heard(graph: &mut CompiledGraph) -> bool {
+        let ctx = ProcessCtx {
+            sample_rate: 44100.0,
+            tempo_bpm: 120.0,
+            playing: false,
+            start_beats: 0.0,
+        };
+        let mut any = false;
+        for _ in 0..8 {
+            graph.process(256, &ctx);
+            any |= graph.master(0).unwrap()[..256].iter().any(|s| s.abs() > 1e-4);
+        }
+        any
+    }
+
+    fn combi_with_synth() -> (Rack, DeviceId, DeviceId) {
+        let mut rack = Rack::new();
+        // The synth sits before the Combinator in the rack, so only the
+        // virtual edge puts the Combinator first.
+        let synth = rack.add_device(DeviceKind::Synth);
+        let combi = rack.add_device(DeviceKind::Combinator);
+        assert!(rack.add_to_combi(combi, synth));
+        (rack, combi, synth)
+    }
+
+    fn node(graph: &mut CompiledGraph, id: DeviceId) -> &mut CompiledNode {
+        graph.nodes.iter_mut().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn keys_and_clips_reach_the_members() {
+        let (rack, combi, _) = combi_with_synth();
+        let mut graph = rack.compile(44100.0, &mut SampleCache::default());
+        assert!(!heard(&mut graph));
+        node(&mut graph, combi).dsp.note_on(60, 1.0);
+        assert!(heard(&mut graph), "a played note should sound");
+
+        let mut graph = rack.compile(44100.0, &mut SampleCache::default());
+        graph.seq_note_on(combi, 60, 1.0);
+        assert!(heard(&mut graph), "a clip on a CV track should sound");
+    }
+
+    #[test]
+    fn a_member_played_by_a_member_player_gets_notes_from_it_only() {
+        let (mut rack, combi, synth) = combi_with_synth();
+        let arp = rack.add_device(DeviceKind::Arpeggiator);
+        rack.add_to_combi(combi, arp);
+        rack.cable_player(arp, synth);
+        assert_eq!(rack.combi_targets(), [(combi, arp)]);
+        let mut graph = rack.compile(44100.0, &mut SampleCache::default());
+        node(&mut graph, combi).dsp.note_on(60, 1.0);
+        assert!(heard(&mut graph), "the Arpeggiator should play the synth");
+    }
+
+    #[test]
+    fn a_rotary_changes_the_sound_in_the_engine() {
+        let (mut rack, combi, synth) = combi_with_synth();
+        // Rotary 1 on the synth's LEVEL, silent at the left.
+        rack.assign_rotary(crate::devices::combinator::Route {
+            rotary: 0,
+            device: synth,
+            param: 10,
+            label: "LEVEL".into(),
+            min: 0.0,
+            max: 1.0,
+            log: false,
+        });
+        for (position, audible) in [(0.0, false), (1.0, true)] {
+            let mut graph = rack.compile(44100.0, &mut SampleCache::default());
+            graph.set_param(combi, 0, position);
+            // Let the smoothed level arrive before playing.
+            for _ in 0..30 {
+                heard(&mut graph);
+            }
+            node(&mut graph, combi).dsp.note_on(60, 1.0);
+            assert_eq!(heard(&mut graph), audible, "rotary at {position}");
+        }
+    }
+
+    #[test]
+    fn removing_a_member_releases_its_held_note() {
+        let (mut rack, combi, synth) = combi_with_synth();
+        let mut cache = SampleCache::default();
+        let mut graph = rack.compile(44100.0, &mut cache);
+        node(&mut graph, combi).dsp.note_on(60, 1.0);
+        assert!(heard(&mut graph));
+        rack.remove_from_combi(synth);
+        let mut next = rack.compile(44100.0, &mut cache);
+        next.adopt_state(&mut graph);
+        for _ in 0..200 {
+            heard(&mut next);
+        }
+        assert!(!heard(&mut next), "the note must not hang");
     }
 }
