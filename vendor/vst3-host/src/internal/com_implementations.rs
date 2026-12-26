@@ -613,6 +613,11 @@ impl ComponentHandler {
         }
     }
 
+    /// Shared handle on the gesture log, for draining without the plugin.
+    pub fn edit_log(&self) -> Arc<Mutex<Vec<crate::plugin::ParameterEdit>>> {
+        self.edits.clone()
+    }
+
     /// Drain the ordered parameter-edit gesture log accumulated since the last call.
     pub fn take_parameter_edits(&self) -> Vec<crate::plugin::ParameterEdit> {
         // A COM FFI callback could be mid-push when a previous one panicked; recover the lock

@@ -93,6 +93,8 @@ pub use discovery::{
 #[cfg(feature = "egui-widgets")]
 pub use embed::{EditorRect, EmbeddedEditor};
 pub use error::{Error, Result};
+#[cfg(target_os = "linux")]
+pub use internal::plugin_impl::EditorHandle;
 pub use host::{DiscoveryProgress, ProbeResult, Vst3Host, Vst3HostBuilder};
 pub use midi::{cc, MidiChannel, MidiEvent, NoteExpressionInfo, NoteExpressionType, NoteId};
 #[cfg(feature = "midi-input")]

@@ -1,7 +1,7 @@
 use crate::graph::DeviceId;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use vst3_host::{ParameterEditKind, Plugin};
+use vst3_host::{EditorHandle, ParameterEditKind, Plugin};
 use xcb::{Xid, x};
 
 // Floating native windows for VST3 plugin editors (UI thread only).
@@ -28,6 +28,8 @@ use xcb::{Xid, x};
 
 struct EditorWindow {
     device: DeviceId,
+    /// Lock-free-from-audio servicing. Declared before `plugin` so it drops first.
+    handle: EditorHandle,
     /// The plugin path this window was opened for - if the device's slot no
     /// longer matches (eject/swap), `close_stale` closes the window.
     path: PathBuf,
@@ -145,13 +147,11 @@ impl EditorWindow {
             }
         }
 
-        let Ok(mut plugin) = self.plugin.lock() else {
-            return false;
-        };
-        // Drive the plugin's registered IRunLoop timers/fd-handlers -
+        // Deliberately no plugin lock from here: the audio thread renders
+        // silence whenever it can't get it, and painting can take a while.
         // VSTGUI-based editors (sfizz) paint and take input ONLY via this.
-        plugin.service_run_loop();
-        if let Some((w, h)) = plugin.take_editor_resize_request() {
+        self.handle.service();
+        if let Some((w, h)) = self.handle.take_resize_request() {
             let (w, h) = (w.max(1) as u32, h.max(1) as u32);
             self.conn.send_request(&x::ConfigureWindow {
                 window: self.window,
@@ -160,7 +160,7 @@ impl EditorWindow {
             set_fixed_size(&self.conn, self.window, w, h);
             let _ = self.conn.flush();
         }
-        for edit in plugin.take_parameter_edits() {
+        for edit in self.handle.take_parameter_edits() {
             if edit.kind == ParameterEditKind::ValueChange
                 && let (Some(&index), Some(value)) = (self.param_index.get(&edit.id), edit.value)
             {
@@ -267,8 +267,12 @@ fn open_window(
         }
     }
 
+    let handle = plugin.lock().map_err(|_| "plugin lock poisoned")?.editor_handle();
+    let handle = handle.ok_or("this plugin's editor can't be serviced")?;
+
     Ok(EditorWindow {
         device,
+        handle,
         path,
         plugin,
         param_index,
@@ -288,6 +292,31 @@ mod tests {
     /// enough for an external eye/screenshot to see it), close, and confirm
     /// the instance still renders audio afterwards. Ignored by default
     /// because it opens a window on screen; run with `cargo test -- --ignored`.
+    /// Painting a plugin's editor must never need the lock the audio thread
+    /// takes. Holding it here would deadlock if servicing wanted it.
+    #[test]
+    fn editor_servicing_leaves_the_plugin_free_for_audio() {
+        let _guard = crate::plugin_host::tests::plugin_test_guard();
+        let plugins = crate::plugin_host::discovered();
+        let Some(choice) = plugins.iter().find(|p| p.is_instrument) else {
+            eprintln!("SKIP: no VST3 instrument installed");
+            return;
+        };
+        const DEV: DeviceId = 4243;
+        let plugin =
+            crate::plugin_host::load(DEV, &choice.path, 48000.0, &[], None).expect("plugin loads");
+        let mut held = plugin.lock().unwrap();
+        let handle = held.editor_handle().expect("in-process plugin has a handle");
+        handle.service();
+        assert!(handle.take_resize_request().is_none());
+        assert!(handle.take_parameter_edits().is_empty());
+        let mut buffers = vst3_host::AudioBuffers::new(2, 2, 256, 48000.0);
+        held.process_audio(&mut buffers).expect("processes");
+        drop(held);
+        drop(handle);
+        crate::plugin_host::release(DEV);
+    }
+
     #[test]
     #[ignore = "opens a plugin editor window on screen"]
     fn editor_open_pump_close_smoke() {

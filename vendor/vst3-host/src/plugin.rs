@@ -267,6 +267,11 @@ pub(crate) trait PluginInternal: Send {
     /// (fire due timers, dispatch ready file descriptors). No-op by default
     /// (non-Linux, or process isolation where the editor isn't bridged).
     fn service_run_loop(&mut self) {}
+    /// See [`Plugin::editor_handle`]. `None` under process isolation.
+    #[cfg(target_os = "linux")]
+    fn editor_handle(&self) -> Option<crate::EditorHandle> {
+        None
+    }
     fn get_parameter_changes(&self) -> Vec<(u32, f64)>;
     /// Drain the ordered parameter-edit gesture log (begin/change/end) the plugin's editor
     /// reported since the last call. Defaults to empty for implementations that don't capture
@@ -982,6 +987,13 @@ impl Plugin {
         if let Some(internal) = self.internal.as_mut() {
             internal.service_run_loop();
         }
+    }
+
+    /// A handle for servicing an open editor without borrowing the plugin, so
+    /// audio processing and editor painting don't have to share a lock.
+    #[cfg(target_os = "linux")]
+    pub fn editor_handle(&self) -> Option<crate::EditorHandle> {
+        self.internal.as_ref()?.editor_handle()
     }
 
     /// Close the plugin editor window

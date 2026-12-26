@@ -25,6 +25,102 @@ use super::{
 };
 
 /// Internal plugin implementation that handles all VST3 COM interactions
+/// Keeps the audio thread's controller updates (`setParamNormalized`) from
+/// overlapping editor callbacks that run without the `Plugin` borrowed.
+#[derive(Default)]
+struct ControllerGate {
+    busy: Mutex<()>,
+    deferred: Mutex<Vec<(u32, f64)>>,
+}
+
+/// The UI-thread half of an open editor. It shares no lock with audio
+/// processing, so slow plugin painting can't make the audio thread miss a block.
+#[cfg(target_os = "linux")]
+pub struct EditorHandle {
+    run_loop: Arc<Mutex<RunLoopRegistry>>,
+    editor_resize: Arc<Mutex<Option<(i32, i32)>>>,
+    edits: Arc<Mutex<Vec<crate::plugin::ParameterEdit>>>,
+    controller: ComPtr<IEditController>,
+    gate: Arc<ControllerGate>,
+}
+
+// SAFETY: same contract as `PluginImpl` - the COM pointers are only used from
+// the thread that services the editor. Drop it before the `Plugin` it came from.
+#[cfg(target_os = "linux")]
+unsafe impl Send for EditorHandle {}
+
+#[cfg(target_os = "linux")]
+impl EditorHandle {
+    /// As `Plugin::service_run_loop`, then apply any deferred knob updates.
+    pub fn service(&self) {
+        let _busy = self.gate.busy.lock().unwrap_or_else(|p| p.into_inner());
+        service_run_loop_registry(&self.run_loop);
+        let deferred = match self.gate.deferred.lock() {
+            Ok(mut d) => std::mem::take(&mut *d),
+            Err(_) => return,
+        };
+        for (id, value) in deferred {
+            unsafe { self.controller.setParamNormalized(id, value) };
+        }
+    }
+
+    /// As `Plugin::take_editor_resize_request`.
+    pub fn take_resize_request(&self) -> Option<(i32, i32)> {
+        self.editor_resize.lock().ok().and_then(|mut s| s.take())
+    }
+
+    /// As `Plugin::take_parameter_edits`.
+    pub fn take_parameter_edits(&self) -> Vec<crate::plugin::ParameterEdit> {
+        let mut edits = self.edits.lock().unwrap_or_else(|p| p.into_inner());
+        std::mem::take(&mut *edits)
+    }
+}
+
+/// Fire the editor's due timers and dispatch its ready file descriptors.
+#[cfg(target_os = "linux")]
+fn service_run_loop_registry(run_loop: &Mutex<RunLoopRegistry>) {
+    use vst3::Steinberg::Linux::{IEventHandlerTrait, ITimerHandlerTrait};
+
+    // Fire due timers. Collect handlers first and invoke with the lock
+    // RELEASED: a callback may re-enter registerTimer/unregisterTimer
+    // (VSTGUI does), which takes the same lock.
+    let now = std::time::Instant::now();
+    let mut due = Vec::new();
+    if let Ok(mut reg) = run_loop.lock() {
+        for timer in reg.timers.iter_mut() {
+            if now >= timer.due {
+                timer.due = now + std::time::Duration::from_millis(timer.interval_ms);
+                due.push(timer.handler.clone());
+            }
+        }
+    }
+    for handler in due {
+        unsafe { handler.onTimer() };
+    }
+
+    // Poll registered fds (zero timeout - never blocks the UI thread)
+    // and notify ready ones. Same snapshot-then-invoke pattern.
+    let handlers: Vec<_> = match run_loop.lock() {
+        Ok(reg) => reg.handlers.clone(),
+        Err(_) => return,
+    };
+    if handlers.is_empty() {
+        return;
+    }
+    let mut fds: Vec<libc::pollfd> = handlers
+        .iter()
+        .map(|&(_, fd)| libc::pollfd { fd, events: libc::POLLIN, revents: 0 })
+        .collect();
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) };
+    if ready > 0 {
+        for (pfd, (handler, fd)) in fds.iter().zip(handlers.iter()) {
+            if pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) != 0 {
+                unsafe { handler.onFDIsSet(*fd) };
+            }
+        }
+    }
+}
+
 pub struct PluginImpl {
     // Core VST3 interfaces
     component: ComPtr<IComponent>,
@@ -90,6 +186,7 @@ pub struct PluginImpl {
     // Linux IRunLoop registrations from the plugin's editor (fd handlers +
     // timers), serviced on the host UI thread via `service_run_loop`.
     run_loop: Arc<Mutex<RunLoopRegistry>>,
+    gate: Arc<ControllerGate>,
 
     // Host application context passed to initialize() — kept alive for the plugin's
     // lifetime because the plugin may retain a reference to it.
@@ -389,6 +486,7 @@ impl PluginImpl {
                 plug_frame,
                 editor_resize,
                 run_loop,
+                gate: Arc::new(ControllerGate::default()),
                 _host_app: host_app,
                 _module: module,
             })
@@ -767,8 +865,17 @@ impl PluginInternal for PluginImpl {
             // VST3 requires both halves: tell the controller (for GUI/display/formatting)
             // AND feed the processor's input queue (so the change reaches the audio DSP).
             // The processor side is applied at `sample_offset` in the next process() block.
-            unsafe {
-                controller.setParamNormalized(id, value);
+            // Never wait here: if the editor is mid-callback, hand the knob
+            // update to the UI thread. The processor gets the value regardless.
+            match self.gate.busy.try_lock() {
+                Ok(_busy) => unsafe {
+                    controller.setParamNormalized(id, value);
+                },
+                Err(_) => {
+                    if let Ok(mut deferred) = self.gate.deferred.try_lock() {
+                        deferred.push((id, value));
+                    }
+                }
             }
             self.pending_param_changes.push(ParameterChange {
                 id,
@@ -1447,46 +1554,18 @@ impl PluginInternal for PluginImpl {
 
     #[cfg(target_os = "linux")]
     fn service_run_loop(&mut self) {
-        use vst3::Steinberg::Linux::{IEventHandlerTrait, ITimerHandlerTrait};
+        service_run_loop_registry(&self.run_loop);
+    }
 
-        // Fire due timers. Collect handlers first and invoke with the lock
-        // RELEASED: a callback may re-enter registerTimer/unregisterTimer
-        // (VSTGUI does), which takes the same lock.
-        let now = std::time::Instant::now();
-        let mut due = Vec::new();
-        if let Ok(mut reg) = self.run_loop.lock() {
-            for timer in reg.timers.iter_mut() {
-                if now >= timer.due {
-                    timer.due = now + std::time::Duration::from_millis(timer.interval_ms);
-                    due.push(timer.handler.clone());
-                }
-            }
-        }
-        for handler in due {
-            unsafe { handler.onTimer() };
-        }
-
-        // Poll registered fds (zero timeout - never blocks the UI thread)
-        // and notify ready ones. Same snapshot-then-invoke pattern.
-        let handlers: Vec<_> = match self.run_loop.lock() {
-            Ok(reg) => reg.handlers.clone(),
-            Err(_) => return,
-        };
-        if handlers.is_empty() {
-            return;
-        }
-        let mut fds: Vec<libc::pollfd> = handlers
-            .iter()
-            .map(|&(_, fd)| libc::pollfd { fd, events: libc::POLLIN, revents: 0 })
-            .collect();
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) };
-        if ready > 0 {
-            for (pfd, (handler, fd)) in fds.iter().zip(handlers.iter()) {
-                if pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) != 0 {
-                    unsafe { handler.onFDIsSet(*fd) };
-                }
-            }
-        }
+    #[cfg(target_os = "linux")]
+    fn editor_handle(&self) -> Option<EditorHandle> {
+        Some(EditorHandle {
+            run_loop: self.run_loop.clone(),
+            editor_resize: self.editor_resize.clone(),
+            edits: self.component_handler.as_ref()?.edit_log(),
+            controller: self.controller.clone()?,
+            gate: self.gate.clone(),
+        })
     }
 
     fn get_editor_size(&self) -> Result<(i32, i32)> {
