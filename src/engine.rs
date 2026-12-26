@@ -1,5 +1,5 @@
 use crate::devices::{self, DeviceKind, Smoothed};
-use crate::record::InputFeed;
+use crate::record::{Delay, InputFeed};
 use crate::graph::{CompiledGraph, DeviceId, HARDWARE_ID, MAX_BLOCK, METERS, Meters, MIXER_CHANNELS, ProcessCtx};
 use crate::song::{AudioSpan, CompiledSong};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -106,6 +106,7 @@ pub struct EngineHandle {
     song_trash: rtrb::Consumer<Box<CompiledSong>>,
     feed_trash: rtrb::Consumer<Box<InputFeed>>,
     shared: Arc<Shared>,
+    output_delay: Delay,
     pub sample_rate: f64,
 }
 
@@ -132,6 +133,12 @@ impl EngineHandle {
         while self.trash.pop().is_ok() {}
         while self.song_trash.pop().is_ok() {}
         while self.feed_trash.pop().is_ok() {}
+    }
+
+    /// Seconds between the engine making a sound and it reaching the
+    /// speakers, as the driver reports it.
+    pub fn output_delay(&self) -> f64 {
+        self.output_delay.seconds()
     }
 
     pub fn position_beats(&self) -> f64 {
@@ -230,10 +237,14 @@ pub fn start() -> Result<(Engine, EngineHandle), String> {
         Arc::clone(&shared),
     );
     state.feed_trash = Some(feed_trash_tx);
+    let output_delay = Delay::default();
+    let delay = output_delay.clone();
     let stream = device
         .build_output_stream(
             config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let at = info.timestamp();
+                delay.set(at.playback.duration_since(at.callback));
                 state.render(data, channels);
             },
             |err| eprintln!("audio stream error: {err}"),
@@ -252,6 +263,7 @@ pub fn start() -> Result<(Engine, EngineHandle), String> {
             song_trash: song_trash_rx,
             feed_trash: feed_trash_rx,
             shared,
+            output_delay,
             sample_rate,
         },
     ))

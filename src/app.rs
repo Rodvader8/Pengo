@@ -853,8 +853,9 @@ impl PengoApp {
         let armed = playing && self.transport.record_armed;
         let position = self.transport.position_beats;
         let tempo = self.transport.tempo_bpm;
+        let output_delay = self.transport.engine_mut().map_or(0.0, |e| e.output_delay());
         if let Some((take, last)) = &mut self.take {
-            take.drain(position, tempo);
+            take.drain(position, tempo, output_delay);
             // A position that went backwards is the loop wrapping, or a seek.
             let wrapped = position < *last;
             *last = position.max(*last);

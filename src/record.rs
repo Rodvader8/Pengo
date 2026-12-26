@@ -1,6 +1,8 @@
 use crate::graph::DeviceId;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 // Audio recording, UI side. The input stream's callback only copies samples
 // into a ring buffer; the UI drains it every frame and writes a WAV file when
@@ -9,19 +11,38 @@ use std::path::{Path, PathBuf};
 /// Seconds of input the ring holds if the UI stalls.
 const RING_SECONDS: usize = 10;
 
+/// The most a driver is believed when it reports how late it is.
+const MAX_DELAY_SECONDS: f64 = 0.5;
+
+/// A delay one stream callback reports and another thread reads.
+#[derive(Clone, Default)]
+pub struct Delay(Arc<AtomicU32>);
+
+impl Delay {
+    pub fn set(&self, delay: std::time::Duration) {
+        self.0.store(delay.as_micros().min(u128::from(u32::MAX)) as u32, Ordering::Relaxed);
+    }
+
+    pub fn seconds(&self) -> f64 {
+        (f64::from(self.0.load(Ordering::Relaxed)) * 1e-6).min(MAX_DELAY_SECONDS)
+    }
+}
+
 /// An open input: interleaved samples arriving in a ring buffer.
 pub struct Capture {
     _stream: Option<cpal::Stream>,
     samples: rtrb::Consumer<f32>,
     sample_rate: u32,
     channels: usize,
+    /// How long ago the sound card heard what it is handing over.
+    delay: Delay,
 }
 
 impl Capture {
     /// A capture fed by hand, for tests: no sound card involved.
     pub fn manual(sample_rate: u32, channels: usize) -> (Self, rtrb::Producer<f32>) {
         let (tx, rx) = rtrb::RingBuffer::new(sample_rate as usize * channels * RING_SECONDS);
-        (Self { _stream: None, samples: rx, sample_rate, channels }, tx)
+        (Self { _stream: None, samples: rx, sample_rate, channels, delay: Delay::default() }, tx)
     }
 }
 
@@ -107,10 +128,13 @@ pub fn open_input() -> Result<Capture, String> {
         .map_err(|e| format!("no default input config: {e}"))?;
     let config: cpal::StreamConfig = supported.into();
     let (mut capture, mut tx) = Capture::manual(config.sample_rate, config.channels as usize);
+    let delay = capture.delay.clone();
     let stream = device
         .build_input_stream(
             config,
-            move |data: &[f32], _: &cpal::InputCallbackInfo| {
+            move |data: &[f32], info: &cpal::InputCallbackInfo| {
+                let at = info.timestamp();
+                delay.set(at.callback.duration_since(at.capture));
                 for &sample in data {
                     // Full ring: drop rather than block the audio thread.
                     if tx.push(sample).is_err() {
@@ -136,6 +160,8 @@ pub struct Take {
     /// Song position of the first sample kept, once any has arrived.
     start: Option<f64>,
     kept: Vec<f32>,
+    /// Input frames still to drop because they fall before the song starts.
+    skip: usize,
     /// Loudest input sample in the last drain, for the level readout.
     pub peak: f32,
 }
@@ -149,7 +175,7 @@ pub struct Recorded {
 
 impl Take {
     pub fn new(device: DeviceId, capture: Capture, input: usize) -> Self {
-        Self { device, capture, input, start: None, kept: Vec::new(), peak: 0.0 }
+        Self { device, capture, input, start: None, kept: Vec::new(), skip: 0, peak: 0.0 }
     }
 
     fn channels_out(&self) -> usize {
@@ -160,8 +186,9 @@ impl Take {
         (self.kept.len() / self.channels_out()) as f64 / self.capture.sample_rate as f64
     }
 
-    /// Collect what has arrived. `position` is the song position now.
-    pub fn drain(&mut self, position: f64, tempo_bpm: f64) {
+    /// Collect what has arrived. `position` is the song position now and
+    /// `output_delay` how many seconds after that the player hears it.
+    pub fn drain(&mut self, position: f64, tempo_bpm: f64, output_delay: f64) {
         let channels = self.capture.channels;
         let frames = self.capture.samples.slots() / channels;
         if frames == 0 {
@@ -169,17 +196,21 @@ impl Take {
         }
         let out = self.channels_out();
         let first = if out == 2 { 0 } else { self.input.min(channels - 1) };
-        // These samples end at `position`, so the take started that far back.
-        let mut skip = 0;
+        // These samples end at `position`, so the take started that far back,
+        // and further by the sound card's round trip: the player performs to
+        // what has reached the speakers, and it takes a while to get back in.
         if self.start.is_none() {
             let beats_per_frame = tempo_bpm / 60.0 / self.capture.sample_rate as f64;
-            let start = position - frames as f64 * beats_per_frame;
+            let late = (output_delay + self.capture.delay.seconds()) * tempo_bpm / 60.0;
+            let start = position - frames as f64 * beats_per_frame - late;
             if start < 0.0 {
-                skip = ((-start / beats_per_frame).ceil() as usize).min(frames);
+                self.skip = (-start / beats_per_frame - 1e-6).ceil() as usize;
             }
             self.start = Some(start.max(0.0));
         }
         self.peak = 0.0;
+        let skip = self.skip.min(frames);
+        self.skip -= skip;
         for frame in 0..frames {
             for channel in 0..channels {
                 let Ok(sample) = self.capture.samples.pop() else { return };
@@ -276,7 +307,7 @@ mod tests {
             input.push(0.7).unwrap();
         }
         // 120 BPM: 2 s of audio is 4 beats, ending at beat 12.
-        take.drain(12.0, 120.0);
+        take.drain(12.0, 120.0, 0.0);
         assert_eq!(take.seconds(), 2.0);
         let dir = std::env::temp_dir().join(format!("pengo_take_{}", std::process::id()));
         let done = take.finish(&dir, 120.0, Some(11.0)).unwrap().unwrap();
@@ -285,6 +316,31 @@ mod tests {
         assert_eq!(reader.spec().channels, 1);
         assert_eq!(reader.samples::<f32>().next().unwrap().unwrap(), 0.7);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_take_is_moved_back_by_the_sound_cards_delay() {
+        let (capture, mut input) = Capture::manual(1000, 1);
+        capture.delay.set(std::time::Duration::from_millis(100));
+        let mut take = Take::new(1, capture, 0);
+        for _ in 0..1000 {
+            input.push(0.5).unwrap();
+        }
+        // 120 BPM: 1 s of audio is 2 beats, and 0.1 + 0.15 s late is half a beat.
+        take.drain(4.0, 120.0, 0.15);
+        assert_eq!(take.start, Some(1.5));
+
+        // From the top of the song, what was played before it is dropped,
+        // even when it arrives over several frames.
+        let (capture, mut input) = Capture::manual(1000, 1);
+        let mut take = Take::new(1, capture, 0);
+        for drain in 0..5 {
+            for _ in 0..100 {
+                input.push(0.5).unwrap();
+            }
+            take.drain(0.2 * f64::from(drain + 1), 120.0, 0.25);
+        }
+        assert_eq!((take.start, take.seconds()), (Some(0.0), 0.25));
     }
 }
 

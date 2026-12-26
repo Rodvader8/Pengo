@@ -399,8 +399,9 @@ Good to know:
 - A take ends when the loop comes round. Switch **LOOP** off, or widen it, for
   a longer one.
 - Recorded audio keeps its own speed if you change the tempo.
-- Takes aren't shifted to make up for your sound card's delay, so they may sit a
-  few milliseconds late.
+- Takes are moved earlier by the delay your sound card reports, going out and
+  coming back, so what you played lines up with what you heard. Drivers don't
+  always report all of it; if takes still sit late, drag the clip.
 - Only the selected Audio Track records.
 
 ### Hardware Interface (fixed)
@@ -691,7 +692,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-Audio recording has no punch-in, loop takes or latency compensation, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track.
+Audio recording has no punch-in or loop takes, and its latency compensation is only as good as what the sound driver reports, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track.
 
 ---
 
