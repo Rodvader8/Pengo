@@ -14,6 +14,19 @@ pub struct Note {
     pub velocity: f32,
 }
 
+/// `ControlPoint::cc` for pitch bend; real MIDI controllers stop at 127.
+pub const BEND_CC: u8 = 128;
+
+/// A recorded pitch bend or controller move.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ControlPoint {
+    /// Beats from clip start.
+    pub start: f64,
+    pub cc: u8,
+    /// -1..1 for pitch bend, 0..1 for a controller.
+    pub value: f32,
+}
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Clip {
     /// Absolute song position in beats.
@@ -23,6 +36,8 @@ pub struct Clip {
     /// Audio Track clips: the recorded file, played from the clip's start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<ControlPoint>,
 }
 
 /// A recorded clip, loaded and ready for the audio thread.
@@ -256,6 +271,7 @@ impl Song {
             }
         }
         events.sort_by(|a, b| a.beat.partial_cmp(&b.beat).unwrap());
+        let (controls, control_resets) = self.compile_controls();
         let lanes = self
             .lanes
             .iter()
@@ -267,7 +283,40 @@ impl Song {
                 last: f32::NAN,
             })
             .collect();
-        Box::new(CompiledSong { events, lanes, audio: Vec::new() })
+        Box::new(CompiledSong { events, controls, control_resets, lanes, audio: Vec::new() })
+    }
+
+    /// Recorded bend and controller moves, beat-sorted, and every
+    /// (device, cc) among them. A clip hands each one back to rest at its end.
+    fn compile_controls(&self) -> (Vec<ControlEvent>, Vec<(DeviceId, u8)>) {
+        let mut controls = Vec::new();
+        let mut resets = Vec::new();
+        for track in &self.tracks {
+            let device = track.device;
+            // In time order, so a clip's closing reset sorts ahead of the
+            // next clip's opening move on the same beat.
+            let mut clips: Vec<_> = track.clips.iter().collect();
+            clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            for clip in clips {
+                let mut points: Vec<_> = clip.controls.iter().filter(|p| p.start < clip.length).collect();
+                points.sort_by(|a, b| a.start.total_cmp(&b.start));
+                let mut last = std::collections::BTreeMap::new();
+                for p in points {
+                    controls.push(ControlEvent { beat: clip.start + p.start, device, cc: p.cc, value: p.value });
+                    last.insert(p.cc, p.value);
+                }
+                for (cc, value) in last {
+                    if value != 0.0 {
+                        controls.push(ControlEvent { beat: clip.start + clip.length, device, cc, value: 0.0 });
+                    }
+                    if !resets.contains(&(device, cc)) {
+                        resets.push((device, cc));
+                    }
+                }
+            }
+        }
+        controls.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        (controls, resets)
     }
 
     /// `compile`, plus the recorded clips. A file that won't load is silent.
@@ -299,8 +348,17 @@ pub struct NoteEvent {
     pub via_cv: bool,
 }
 
+pub struct ControlEvent {
+    pub beat: f64,
+    pub device: DeviceId,
+    pub cc: u8,
+    pub value: f32,
+}
+
 pub struct CompiledSong {
     pub events: Vec<NoteEvent>,
+    pub controls: Vec<ControlEvent>,
+    pub control_resets: Vec<(DeviceId, u8)>,
     pub lanes: Vec<CompiledLane>,
     pub audio: Vec<AudioRegion>,
 }
@@ -338,6 +396,27 @@ mod tests {
             log: false,
             points: points.to_vec(),
         }
+    }
+
+    #[test]
+    fn recorded_bends_play_in_order_and_let_go_at_the_clip_end() {
+        let point = |start, cc, value| ControlPoint { start, cc, value };
+        let clip = |start, controls| Clip { start, length: 4.0, notes: Vec::new(), audio: None, controls };
+        let mut rack = Rack::new();
+        rack.add_device(crate::devices::DeviceKind::Synth);
+        let mut song = Song::default();
+        song.sync_tracks(&rack);
+        song.tracks[0].clips = vec![
+            clip(4.0, vec![point(0.0, BEND_CC, 0.5)]),
+            clip(0.0, vec![point(2.0, BEND_CC, 1.0), point(1.0, 1, 0.0), point(9.0, 1, 1.0)]),
+        ];
+        let compiled = song.compile();
+        let played: Vec<_> = compiled.controls.iter().map(|c| (c.beat, c.cc, c.value)).collect();
+        assert_eq!(
+            played,
+            [(1.0, 1, 0.0), (2.0, BEND_CC, 1.0), (4.0, BEND_CC, 0.0), (4.0, BEND_CC, 0.5), (8.0, BEND_CC, 0.0)]
+        );
+        assert_eq!(compiled.control_resets.len(), 2);
     }
 
     #[test]

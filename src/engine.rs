@@ -301,6 +301,7 @@ struct AudioState {
     song: Option<Box<CompiledSong>>,
     /// Index of the next song event to dispatch.
     cursor: usize,
+    control_cursor: usize,
     need_reseek: bool,
     shared: Arc<Shared>,
     playing: bool,
@@ -366,6 +367,7 @@ impl AudioState {
             song_trash,
             song: None,
             cursor: 0,
+            control_cursor: 0,
             need_reseek: false,
             shared,
             playing: false,
@@ -410,8 +412,10 @@ impl AudioState {
                         }
                         graph.clear_seq_notes();
                     }
+                    self.reset_controls();
                 }
                 Command::SetPosition(beats) => {
+                    self.reset_controls();
                     self.position_beats = beats.max(0.0);
                     self.arm_next_beat();
                     self.need_reseek = true;
@@ -572,6 +576,21 @@ impl AudioState {
             }
             self.cursor += 1;
         }
+        while let Some(event) = song.controls.get(self.control_cursor) {
+            if event.beat >= until {
+                break;
+            }
+            graph.play_control(event.device, event.cc, event.value);
+            self.control_cursor += 1;
+        }
+    }
+
+    /// Let go of every bend and wheel the song has been moving.
+    fn reset_controls(&mut self) {
+        let (Some(song), Some(graph)) = (&self.song, &mut self.graph) else { return };
+        for &(device, cc) in &song.control_resets {
+            graph.play_control(device, cc, 0.0);
+        }
     }
 
     /// Point the event cursor at the first event at/after the position.
@@ -580,6 +599,7 @@ impl AudioState {
             self.cursor = song
                 .events
                 .partition_point(|e| e.beat < from);
+            self.control_cursor = song.controls.partition_point(|e| e.beat < from);
         }
         self.need_reseek = false;
     }
@@ -642,8 +662,10 @@ impl AudioState {
             }
             if let Some((loop_end, loop_start)) = wrap {
                 self.dispatch_until(loop_end);
+                self.reset_controls();
                 if let Some(song) = &self.song {
                     self.cursor = song.events.partition_point(|e| e.beat < loop_start);
+                    self.control_cursor = song.controls.partition_point(|e| e.beat < loop_start);
                 }
             }
             self.dispatch_until(self.position_beats);

@@ -9,7 +9,7 @@ use crate::rack_ui::RackUi;
 use crate::record;
 use crate::sample::SampleCache;
 use crate::seq_ui::SeqUi;
-use crate::song::{Clip, Note, Song};
+use crate::song::{BEND_CC, Clip, ControlPoint, Note, Song};
 use crate::{engine, graph::DeviceId, graph::Rack, theme, transport::Transport};
 use egui::{Context, Key, Ui};
 use std::collections::HashMap;
@@ -73,6 +73,8 @@ pub struct PengoApp {
     rec_active: HashMap<(DeviceId, u8), (f64, f32)>,
     /// Finished notes of the take: device, key, start, length, velocity.
     rec_done: Vec<(DeviceId, u8, f64, f64, f32)>,
+    /// Bend and controller moves while recording: device, song beat, cc, value.
+    rec_controls: Vec<(DeviceId, f64, u8, f32)>,
     prev_playing: bool,
     project_path: Option<PathBuf>,
     sample_cache: SampleCache,
@@ -147,6 +149,7 @@ impl PengoApp {
             record_dir: record::default_dir(),
             test_input: None,
             rec_done: Vec::new(),
+            rec_controls: Vec::new(),
             prev_playing: false,
             project_path: None,
             sample_cache: SampleCache::default(),
@@ -240,6 +243,7 @@ impl PengoApp {
                         if let Some(engine) = self.transport.engine_mut() {
                             engine.send(engine::Command::Control { device, cc, value });
                         }
+                        self.record_control(device, cc, value);
                     }
                 }
                 crate::midi_input::MidiEvent::PitchBend { value } => {
@@ -250,9 +254,22 @@ impl PengoApp {
                                 semitones: value * Self::BEND_RANGE_SEMITONES,
                             });
                         }
+                        self.record_control(device, BEND_CC, value);
                     }
                 }
             }
+        }
+    }
+
+    /// The pedal (CC64) isn't kept here: it already lengthens recorded notes.
+    fn record_control(&mut self, device: DeviceId, cc: u8, value: f32) {
+        // The same devices whose notes get recorded (see `dispatch_note`).
+        let playable = self
+            .rack
+            .device(device)
+            .is_some_and(|d| crate::devices::playable(d.kind) && d.kind != DeviceKind::AudioTrack);
+        if playable && self.transport.playing && self.transport.record_armed {
+            self.rec_controls.push((device, self.transport.position_beats, cc, value));
         }
     }
 
@@ -627,6 +644,7 @@ impl PengoApp {
                     length: track.length_beats,
                     notes: track.notes,
                     audio: None,
+                    controls: Vec::new(),
                 });
             }
         }
@@ -752,6 +770,7 @@ impl PengoApp {
         self.seq_ui.open_clip = None;
         self.rec_active.clear();
         self.rec_done.clear();
+        self.rec_controls.clear();
         self.undo.clear();
         self.recompile_and_push();
     }
@@ -873,6 +892,7 @@ impl PengoApp {
                         length: done.length,
                         notes: Vec::new(),
                         audio: Some(done.file),
+                        controls: Vec::new(),
                     });
                     self.push_song();
                 }
@@ -978,19 +998,28 @@ impl PengoApp {
         let bar = self.transport.bar_beats();
         let mut take = std::mem::take(&mut self.rec_done);
         take.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.total_cmp(&b.2)));
+        let controls = std::mem::take(&mut self.rec_controls);
+        let mut devices: Vec<_> = take.iter().map(|n| n.0).chain(controls.iter().map(|c| c.0)).collect();
+        devices.sort_unstable();
+        devices.dedup();
         let mut changed = false;
-        for notes in take.chunk_by(|a, b| a.0 == b.0) {
-            let first = notes.iter().map(|n| n.2).fold(f64::MAX, f64::min);
+        for device in devices {
+            let notes: Vec<_> = take.iter().filter(|n| n.0 == device).collect();
+            let moves: Vec<_> = controls.iter().filter(|c| c.0 == device).collect();
+            let beats = notes.iter().map(|n| n.2).chain(moves.iter().map(|c| c.1));
+            let first = beats.clone().fold(f64::MAX, f64::min);
             let last = notes.iter().map(|n| n.2 + n.3).fold(0.0f64, f64::max);
+            // A move on a bar line needs the bar it opens.
+            let last_move = moves.iter().map(|c| c.1 + 1e-6).fold(0.0f64, f64::max);
             let clip_start = (first / bar).floor() * bar;
-            let clip_end = (last / bar).ceil() * bar;
-            if let Some(track) = self.song.track_mut(notes[0].0) {
+            let clip_end = (last.max(last_move) / bar).ceil() * bar;
+            if let Some(track) = self.song.track_mut(device) {
                 track.clips.push(Clip {
                     start: clip_start,
                     length: clip_end - clip_start,
                     notes: notes
                         .iter()
-                        .map(|&(_, key, start, length, velocity)| Note {
+                        .map(|&&(_, key, start, length, velocity)| Note {
                             key,
                             start: start - clip_start,
                             length,
@@ -998,6 +1027,10 @@ impl PengoApp {
                         })
                         .collect(),
                     audio: None,
+                    controls: moves
+                        .iter()
+                        .map(|&&(_, beat, cc, value)| ControlPoint { start: beat - clip_start, cc, value })
+                        .collect(),
                 });
                 changed = true;
             }

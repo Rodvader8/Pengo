@@ -835,6 +835,7 @@ impl SeqUi {
                             length: bar_beats,
                             notes: Vec::new(),
                             audio: None,
+                            controls: Vec::new(),
                         });
                         self.open_clip = Some((device, song.tracks[row].clips.len() - 1));
                         changed = true;
@@ -1717,6 +1718,7 @@ mod tests {
                             Note { key: 64, start: 1.0, length: 1.0, velocity: 1.0 },
                         ],
                         audio: None,
+                        controls: Vec::new(),
                     }],
                     snap: 0.25,
                     via_cv: false,
@@ -1724,7 +1726,7 @@ mod tests {
                 },
                 Track {
                     device: b,
-                    clips: vec![Clip { start: 0.0, length: 4.0, notes: Vec::new(), audio: None }],
+                    clips: vec![Clip { start: 0.0, length: 4.0, notes: Vec::new(), audio: None, controls: Vec::new() }],
                     snap: 0.25,
                     via_cv: false,
                     midi_channel: None,

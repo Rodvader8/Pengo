@@ -189,6 +189,7 @@ mod tests {
                     Note { key: 64, start: 2.0, length: 1.5, velocity: 0.6 },
                 ],
                 audio: None,
+                controls: Vec::new(),
             }],
             snap: crate::song::default_snap(),
             via_cv: false,

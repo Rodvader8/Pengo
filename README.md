@@ -38,7 +38,7 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 - **Console mixer** - 8 channel strips with faders, pan, a post-fader send, mute/solo and live LED metering, plus a master section with the effect return
 - **Any time signature** - 3/4, 5/4, 6/8, 7/8... the metronome, bar grid and clip snapping all follow
 - **Undo/redo** (Ctrl+Z / Ctrl+Shift+Z) for every rack, sequencer and mixer edit
-- **Hardware MIDI input** - auto-connects to your MIDI keyboard: real velocity, pitch bend (±2 semitones), mod-wheel vibrato, and sustain pedal all work live; other CCs forward to VST3 plugins. Switch ports from the rack toolbar; each track can listen to its own MIDI channel
+- **Hardware MIDI input** - auto-connects to your MIDI keyboard: real velocity, pitch bend (±2 semitones), mod-wheel vibrato, and sustain pedal all work live and record into clips; other CCs forward to VST3 plugins. Switch ports from the rack toolbar; each track can listen to its own MIDI channel
 - **Project save/load** (`.orsn` JSON files) and **WAV export**
 
 ---
@@ -340,7 +340,6 @@ Honest list of what's not there yet:
 - **Audio recording is simple** - default system input only, no monitoring through Pengo, no latency compensation, one take per loop pass
 - Rack cable edits briefly reload any VST3 plugin in the rack (settings survive)
 - **Players can't be chained** into one another
-- No gain-reduction meter on the Compressor - today's per-device meters (Hardware Interface, Line Mixer 6:2/12:2) are each wired individually rather than through a generic mechanism any device can opt into
 
 ## A note on legality and content
 

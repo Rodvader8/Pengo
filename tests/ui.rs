@@ -96,7 +96,7 @@ fn a_midi_channel_plays_its_own_track() {
     harness.run_steps(2);
     harness.key_press(egui::Key::Space);
     harness.run_steps(2);
-    for message in [[0x92, 60, 64], [0x90, 67, 64], [0x82, 60, 0], [0x80, 67, 0]] {
+    for message in [[0x92, 60, 64], [0x90, 67, 64], [0xE2, 0, 127], [0xB0, 1, 127], [0x82, 60, 0], [0x80, 67, 0]] {
         out.send(&message).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(60));
         harness.run_steps(2);
@@ -114,6 +114,15 @@ fn a_midi_channel_plays_its_own_track() {
     assert_eq!(recorded, [vec![60], vec![67]]);
     let velocity = harness.state().song().tracks[0].clips[0].notes[0].velocity;
     assert!((velocity - 64.0 / 127.0).abs() < 1e-6, "recorded velocity {velocity}");
+    let moved: Vec<Vec<u8>> = harness
+        .state()
+        .song()
+        .tracks
+        .iter()
+        .map(|t| t.clips.iter().flat_map(|c| c.controls.iter().map(|p| p.cc)).collect())
+        .collect();
+    // Channel 3's bend and channel 1's mod wheel, each on its own track.
+    assert_eq!(moved, [vec![pengo::song::BEND_CC], vec![1]]);
 }
 
 #[test]

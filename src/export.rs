@@ -113,6 +113,7 @@ pub fn render_wav(
     }
 
     let mut cursor = 0usize;
+    let mut control_cursor = 0usize;
     let mut frame = 0usize;
     while frame < total_frames {
         let block = BLOCK.min(total_frames - frame);
@@ -141,6 +142,13 @@ pub fn render_wav(
                     }
                 }
                 cursor += 1;
+            }
+            while let Some(event) = compiled.controls.get(control_cursor) {
+                if event.beat >= end_of_block {
+                    break;
+                }
+                graph.play_control(event.device, event.cc, event.value);
+                control_cursor += 1;
             }
         } else if frame == song_frames {
             for node in graph.nodes.iter_mut() {
@@ -269,6 +277,7 @@ mod tests {
                     velocity: 1.0,
                 }],
                 audio: None,
+                controls: Vec::new(),
             }],
             snap: crate::song::default_snap(),
             via_cv: false,
@@ -323,6 +332,7 @@ mod tests {
                 length: 4.0,
                 notes: vec![Note { key: 60, start: 0.0, length: 4.0, velocity: 1.0 }],
                 audio: None,
+                controls: Vec::new(),
             }],
             snap: crate::song::default_snap(),
             via_cv: false,
@@ -387,6 +397,7 @@ mod tests {
             length: 2.0,
             notes: Vec::new(),
             audio: Some(take.clone()),
+            controls: Vec::new(),
         });
 
         let path = std::env::temp_dir().join("pengo_export_audio_test.wav");
@@ -410,5 +421,47 @@ mod tests {
         let peak = |from: usize, to: usize| *samples[from * 44100..to * 44100].iter().max().unwrap();
         assert_eq!(peak(0, 2), 0, "nothing before the clip");
         assert!(peak(2, 3) > 2000, "the take is in the mix: {}", peak(2, 3));
+    }
+
+    #[test]
+    fn export_plays_recorded_pitch_bend() {
+        let render = |controls: Vec<crate::song::ControlPoint>, name: &str| {
+            let mut rack = Rack::new();
+            let synth = rack.add_device(DeviceKind::Synth);
+            let mut song = Song::default();
+            song.sync_tracks(&rack);
+            assert_eq!(song.tracks[0].device, synth);
+            song.tracks[0].clips.push(Clip {
+                start: 0.0,
+                length: 4.0,
+                notes: vec![Note { key: 60, start: 0.0, length: 3.0, velocity: 1.0 }],
+                audio: None,
+                controls,
+            });
+            let path = std::env::temp_dir().join(name);
+            let spec = ExportSpec {
+                rack: &rack,
+                song: &song,
+                mixer: &MixerState::default(),
+                tempo_bpm: 120.0,
+                sample_rate: 44100.0,
+                end_beats: 4.0,
+            };
+            let files = render_wav(&spec, &mut SampleCache::default(), &path, false).expect("render");
+            let samples: Vec<i16> = hound::WavReader::open(&files[0])
+                .expect("open wav")
+                .samples::<i16>()
+                .map(Result::unwrap)
+                .collect();
+            std::fs::remove_file(&files[0]).ok();
+            samples
+        };
+        let plain = render(Vec::new(), "pengo_export_unbent.wav");
+        let bend = crate::song::ControlPoint { start: 1.0, cc: crate::song::BEND_CC, value: 1.0 };
+        let bent = render(vec![bend], "pengo_export_bent.wav");
+        // 120 bpm: beat 1 is half a second, two samples a frame.
+        let before = 44100 / 2 * 2 - 2048;
+        assert_eq!(plain[..before], bent[..before], "identical until the bend");
+        assert_ne!(plain[before + 4096..88200], bent[before + 4096..88200], "bent after it");
     }
 }

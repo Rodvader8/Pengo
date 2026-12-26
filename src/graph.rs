@@ -794,6 +794,15 @@ impl CompiledGraph {
         }
     }
 
+    /// A recorded pitch bend or controller move. RT-safe.
+    pub fn play_control(&mut self, device: DeviceId, cc: u8, value: f32) {
+        if cc == crate::song::BEND_CC {
+            self.pitch_bend(device, value * crate::app::PengoApp::BEND_RANGE_SEMITONES);
+        } else {
+            self.control(device, cc, value);
+        }
+    }
+
     /// MIDI controller, passed on to a Combinator's members. RT-safe.
     pub fn control(&mut self, device: DeviceId, cc: u8, value: f32) {
         let Some(i) = self.node_index(device) else { return };
