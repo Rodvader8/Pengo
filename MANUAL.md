@@ -78,10 +78,9 @@ Performance controls from the keyboard also work live:
 - **Mod wheel (CC1)** - adds vibrato on the Poly Synth (up to ±50 cents, at the LFO's RATE) on top of whatever the panel's LFO>PIT knob is doing; forwarded raw to VST3 plugins
 - **Sustain pedal (CC64)** - held for every instrument uniformly: releases are deferred until the pedal lifts, and re-striking a held key restarts it, like a real piano. Recorded takes capture the pedal-extended note lengths (matching how MIDI *import* bakes CC64)
 
-**Recording bend and wheel moves**: with record armed, pitch bend, the mod wheel and other controllers are saved in the clip alongside the notes, and play back (and export to WAV) with them. A clip returns the bend and controllers it moved to zero when it ends, and Stop does the same. MIDI export writes them too, and you can draw over them in the piano roll (the LANE menu).
 - **Any other CC** - forwarded to VST3 plugins as-is (so plugin-side MIDI-learn works); native devices ignore them
 
-Live bend/mod-wheel positions are performance state, not saved settings - they aren't recorded or stored in projects (they can't be written into automation lanes).
+**Recording bend and wheel moves**: with record armed, pitch bend, the mod wheel and other controllers are saved in the clip alongside the notes, and play back (and export to WAV) with them. A clip returns the bend and controllers it moved to zero when it ends, and Stop does the same. MIDI export writes them too, and you can draw over them in the piano roll (the LANE menu).
 
 ---
 
@@ -106,7 +105,7 @@ Left to right:
 
 ### Creating and managing devices
 
-- **FILE** menu (left of CREATE) - New, Open..., Save, Save As..., Export Mix..., Export Stems...; same actions as their keyboard shortcuts, listed in §12
+- **FILE** menu (left of CREATE) - New, Open..., Save, Save As..., Export Mix..., Export Stems..., Export MIDI, Import MIDI; same actions as their keyboard shortcuts, listed in §12
 - **CREATE** menu lists all devices - instruments first
 - **Click a faceplate** → gives that device keyboard input (orange outline)
 - **Right-click a faceplate** → context menu:
@@ -212,7 +211,7 @@ Use the piano roll's **clickable keyboard** to audition where your split points 
 
 - Header: **RES** (step = 1/16 or 1/32) and **STEPS** (pattern length 1-32; steps beyond it are dimmed and silent - the key to odd meters, see [§11](#11-time-signatures-and-odd-meters)), separated from the channel table below by a groove divider
 - Per channel: **LOAD** (main sample, name shows on the button) + two small round-robin alternate slots beside it (load alternate takes of the same hit; each trigger strict-cycles through whichever of the 3 are loaded, NN-XT style - kills the machine-gun effect on repeated snare/hat hits), 32 step buttons (light grey when off, 4-step groups shaded, orange when on), **LVL**, **PIT** (±12 semitones), **DEC** (envelope 0.02-2 s), **CHK** (choke group - all choked channels cut each other; mark open+closed hats)
-- The pattern runs whenever the transport plays. Channels also trigger from notes **C2-G2** - so you can sequence drums in the piano roll instead of (or on top of) the step grid, and finger-drum from the QWERTY keys
+- The pattern runs whenever the transport plays. Channels also trigger from notes **C2-G2** - so you can sequence drums in the piano roll instead of (or on top of) the step grid, or finger-drum them from a MIDI keyboard
 
 ### Loop Slicer (instrument)
 
@@ -316,7 +315,7 @@ Pure CV routing - no controls, no processing, just wiring, exactly like the real
 
 ### Step Sequencer (utility)
 
-A 16-step sequencer that outputs a CV curve and a gate - not notes (see *Current limitations* for why). Front panel is 16 vertical step bars in a row:
+A 16-step sequencer that outputs a CV curve and a gate - not notes. Front panel is 16 vertical step bars in a row:
 
 - **Click or drag** a step's bar to set its value (0 at the bottom to 1 at the top) - this also turns the step on
 - **Right-click** a step to turn it off
@@ -503,6 +502,7 @@ Share one effect between several channels, such as a single reverb for the whole
 Set the effect fully wet, because the dry signal is already in the mix. Sends are post-fader, so a muted or un-soloed channel sends nothing. You can chain several effects between SEND and RETURN. A device fed by SEND can't be patched into a mixer channel, since it'd feed itself, and Pengo refuses the cable.
 
 ---
+
 ## 8. Projects: saving and loading
 
 - **Ctrl+S** save, **Ctrl+Shift+S** save-as, **Ctrl+O** open, **Ctrl+N** new - or the Rack's **FILE** menu, same actions. The window title shows the project name
@@ -581,11 +581,11 @@ The list is re-read from disk every time you open the browser - nothing is cache
 
 The folder-per-device convention (see `devices::preset_slug` in the source if you're curious about the exact names): `presets/poly_synth/`, `presets/sampler/`, `presets/multi_sampler/`, `presets/drum_sampler/`, `presets/rex/`, `presets/octo_rex/`, `presets/plugin_host/`, `presets/drum_machine/`, `presets/tone_gen/`, `presets/delay/`, `presets/reverb/`, `presets/eq/`, `presets/compressor/`, `presets/line_mixer/`, `presets/line_mixer_12/`, `presets/gain_tool/`, `presets/pulsar/`, `presets/spider_cv/`, `presets/matrix/`, `presets/arpeggiator/`, `presets/scales_chords/`, `presets/note_echo/`, `presets/combinator/`, `presets/audio_track/`.
 
-Delay, Reverb, EQ, Compressor, Arpeggiator, Scales & Chords, Note Echo, Drum Machine, Step Sequencer and Dual LFO each come with four starter patches, and the Tone Generator and Gain Tool with three. Both Line Mixers come with three starting balances (**Level Start**, **Headroom**, **Wide Spread**) and the Audio Track with three input setups. The Combinator's three patches bring their own devices, cabling and rotary assignments: **Echo Synth**, **Arp Synth** and **Drum Bus**. Loading one replaces whatever was inside that Combinator. Spider CV has no settings, so it has no patches.
+Delay, Reverb, EQ, Compressor, Arpeggiator, Scales & Chords, Note Echo, Drum Machine, Step Sequencer and Dual LFO each come with four starter patches, and the Tone Generator and Gain Tool with three. Both Line Mixers come with three starting balances (**Level Start**, **Headroom**, **Wide Spread**) and the Audio Track with three input setups. The Combinator's three patches bring their own devices, cabling and rotary assignments: **Echo Synth**, **Arp Synth** and **Drum Bus**. Loading one replaces whatever was inside that Combinator. CV Merger & Splitter has no settings, so it has no patches.
 
-Ships with 38 Poly Synth presets in `presets/poly_synth/` (self-contained, no external file references) - the original 18-patch starter bank plus a 20-patch 80s pop/R&B bank (see the Poly Synth section above). The Sampler folders and Drum Sampler kits are covered in their own sections; Plugin Host and Spider CV start empty.
+Ships with 38 Poly Synth presets in `presets/poly_synth/` (self-contained, no external file references) - the original 18-patch starter bank plus a 20-patch 80s pop/R&B bank (see the Poly Synth section above). The folders for sample- and plugin-based devices start empty.
 
-Patches for sample- or plugin-based devices (Sampler, Multi Sampler, Drum Sampler, Loop Slicer, Octo Slicer, Plugin Host) store *paths* to your own audio files or VST3 installs, so they're only portable if you bring the same library/plugin - their six folders are gitignored for exactly this reason (same as `presets/pianos/`, e.g. 3 Fender Rhodes Multi Sampler patches built from a local library live there but aren't shipped). Every other device's folder holds fully self-contained patches (params only) and is tracked normally.
+Patches for sample- or plugin-based devices (Sampler, Multi Sampler, Drum Sampler, Loop Slicer, Octo Slicer, Plugin Host) store *paths* to your own audio files or VST3 installs, so they're only portable if you bring the same library/plugin - their six folders are gitignored for exactly this reason. Every other device's folder holds fully self-contained patches (params only) and is tracked normally.
 
 Workflow: build a kit in the Drum Sampler once → Save Drumset. Next song: program the beat first, then audition kits under it with Load Drumset.
 
@@ -649,7 +649,7 @@ white:  Z X C V B N M   Q W E R T Y U I
         C3               C4             C5
 ```
 
-Drum Sampler channels: **C2-G2** (Z-row an octave down isn't mapped - use the piano roll's clickable keyboard for those, or notes in clips).
+The computer keyboard starts at C3, so it doesn't reach the drum notes (Drum Sampler **C2-G2**, Drum Machine C2/D2/D#2/F#2). Use the piano roll's clickable keyboard, notes in clips or a MIDI keyboard.
 
 Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitch: they select slices from ROOT upward, and ROOT-1 replays the whole loop (Octo Slicer: of whichever loop is currently ACTIVE).
 
@@ -692,7 +692,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-Audio recording has no punch-in or loop takes, and its latency compensation is only as good as what the sound driver reports, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track.
+Audio recording has no punch-in or loop takes, and its latency compensation is only as good as what the sound driver reports, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · the computer keyboard can't play the drum notes (C2-G2) · MIDI import ignores pitch bend, the mod wheel and other controllers apart from sustain · MIDI keyboard input has only been tested against a virtual port · stems are per mixer channel, not per track.
 
 ---
 

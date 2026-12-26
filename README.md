@@ -30,12 +30,16 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 - **Virtual rack** with 24 device types: instruments, effects, players and utilities stacked like hardware, each with an original skeuomorphic faceplate
 - **Front and rear rack views** - press Tab to flip the rack and patch audio cables between devices by dragging between jacks
 - **Real-time audio engine** - lock-free, allocation-free audio thread; the transport clock is sample-accurate and owned by the engine
-- **Sequencer** with tracks, drag-and-resize clips, a piano roll (grids from 1/4 down to 1/64 triplets, horizontal and vertical zoom, velocity lane, clickable audition keyboard) and live recording, including audio from a microphone or line input
+- **Sequencer** with tracks, drag-and-resize clips, a piano roll (grids from 1/4 down to 1/64 triplets, horizontal and vertical zoom, velocity lane, clickable audition keyboard) and live recording, including pitch bend and controllers
+- **Players** - an arpeggiator, scales and chords, and a note echo that drive any instrument and can be chained
+- **Combinator** - group devices into one layered instrument or effect with four assignable rotaries
+- **Audio tracks** - record a microphone or line input alongside the instruments
+- **Automation** - draw or record lanes for any knob or fader
 - **Sample playback** - load your own WAV / AIFF / MP3 / FLAC / OGG one-shots and instruments, including NN-XT-style key/velocity zone mapping in the Multi Sampler
 - **Patches and drumsets** - save any device's settings as a `.orpt` patch; drum devices also save sounds-only `.orkit` drumsets that swap kits without touching the pattern
 - **Preset browser** - every device kind has its own `presets/<device>/` folder with a searchable, category-grouped in-app browser, ready to use even before you've populated it
 - **VST3 hosting** - run third-party VST3 instruments as rack devices, playable from the piano roll; open each plugin's own GUI in a floating window (knob moves there sync back for saving) or use the auto-generated parameter panel; the plugin's full internal state (loaded preset and all) persists in projects and patches
-- **Console mixer** - 8 channel strips with faders, pan, insert effects, a post-fader send, mute/solo and live LED metering, plus a master section with the effect return
+- **Console mixer** - 8 channel strips with faders, pan, insert effects, a post-fader send, one-click insert effects, mute/solo and live LED metering, plus a master section with the effect return
 - **Any time signature** - 3/4, 5/4, 6/8, 7/8... the metronome, bar grid and clip snapping all follow
 - **Undo/redo** (Ctrl+Z / Ctrl+Shift+Z) for every rack, sequencer and mixer edit
 - **Hardware MIDI input** - auto-connects to your MIDI keyboard: real velocity, pitch bend (±2 semitones), mod-wheel vibrato, and sustain pedal all work live and record into clips; other CCs forward to VST3 plugins. Switch ports from the rack toolbar; each track can listen to its own MIDI channel
@@ -69,11 +73,20 @@ The first build downloads and compiles all dependencies (a few minutes). Always 
 A desktop entry and icon are provided. To install them for your user:
 
 ```bash
-mkdir -p ~/.local/share/icons/hicolor/512x512/apps ~/.local/share/applications
-cp assets/pengo-logo.webp ~/.local/share/icons/hicolor/512x512/apps/pengo.webp
-# then create ~/.local/share/applications/pengo.desktop pointing
-# Exec= at your target/release/pengo path (see repo history for a template)
+mkdir -p ~/.local/share/applications
+cat > ~/.local/share/applications/pengo.desktop <<EOF
+[Desktop Entry]
+Type=Application
+Name=Pengo
+Exec="$PWD/target/release/pengo"
+Path=$PWD
+Icon=$PWD/assets/pengo-logo.webp
+Categories=AudioVideo;Audio;
+Terminal=false
+EOF
 ```
+
+Run that from the Pengo folder.
 
 Search "Pengo" in your app menu and pin it to the dash.
 
@@ -145,7 +158,7 @@ A Player takes your notes and drives an instrument with them. Click an instrumen
 | **Scales & Chords** | Snaps every key to a scale, and can build it into a chord from that scale |
 | **Note Echo** | Repeats each note in time with the song, fading and optionally climbing or falling in pitch |
 
-One Player can't feed another.
+Players can be chained: Scales & Chords into the Arpeggiator, say, so one key becomes an arpeggiated chord.
 
 ### Effects
 
@@ -165,7 +178,7 @@ One Player can't feed another.
 | **Gain Tool** | Simple stereo gain |
 | **Dual LFO** | Two independent modulation sources (sine/triangle/square/random sample-&-hold, free-running Hz or tempo-synced), each on its own CV output. No audio ports; cable a CV output into a compatible CV input (e.g. Tone Generator's PITCH CV) |
 | **CV Merger & Splitter** | Pure CV routing, no processing: 2 MERGE sections (sum 4 CV inputs into 1) and 2 SPLIT sections (duplicate 1 CV input to 4 outputs). No params, no audio ports |
-| **Step Sequencer** | 16-step CV/gate sequencer - click/drag a step to set its value (turns it on), right-click to turn it off. CV OUT holds each on step's value (bipolar); GATE OUT pulses high for a settable fraction of the step. Outputs curve + gate only (not notes - see Current limitations for why), fixed 1/16-note step rate |
+| **Step Sequencer** | 16-step CV/gate sequencer - click/drag a step to set its value (turns it on), right-click to turn it off. CV OUT holds each on step's value (bipolar); GATE OUT pulses high for a settable fraction of the step. Outputs curve + gate only (not notes), fixed 1/16-note step rate |
 
 All knobs: **drag vertically** to turn, **double-click** to reset to default.
 
@@ -173,7 +186,7 @@ All knobs: **drag vertically** to turn, **double-click** to reset to default.
 
 Right-click any device's faceplate for **Save Patch...** / **Load Patch...** - a patch (`.orpt`, human-readable JSON) captures the device's full settings, including its sample slots or VST3 plugin choice. Loading requires the same device type, so a Poly Synth patch won't land on a Delay. The loaded patch's name shows on an LCD under the device name (and persists in projects). Build yourself a library of go-to sounds and recall them in any project.
 
-**Browse Presets...** (same right-click menu) opens a window onto that device's own dedicated folder under `presets/` (one per device kind, e.g. `presets/poly_synth/`) - every `.orpt` there, grouped by category, searchable by name/category/description, click to load instantly. The folder exists (and is browsable) for every device kind even before you've put anything in it - drop a file in later and it shows up next time you open the browser, no rebuild needed. Poly Synth ships with 38 presets and most other devices with a few starting points, including three complete Combinator setups. Plugin Host and Spider CV start empty.
+**Browse Presets...** (same right-click menu) opens a window onto that device's own dedicated folder under `presets/` (one per device kind, e.g. `presets/poly_synth/`) - every `.orpt` there, grouped by category, searchable by name/category/description, click to load instantly. The folder exists (and is browsable) for every device kind even before you've put anything in it - drop a file in later and it shows up next time you open the browser, no rebuild needed. Poly Synth ships with 38 presets and most other devices with a few starting points, including three complete Combinator setups. Devices that use samples or plugins start empty, as does CV Merger & Splitter.
 
 Drum devices additionally offer **Save Drumset... / Load Drumset...** (`.orkit`): a drumset is the *sounds only* - samples plus channel level/pitch/decay/choke - without the step pattern, so you can swap kits under a beat you've already programmed. (A full patch, by contrast, includes the pattern.)
 
@@ -220,9 +233,11 @@ Opens below the arrange area:
 2. Arm **⏺**, press **Space**
 3. Play the computer keyboard - when you stop, the take becomes a clip on that track, snapped to bar boundaries, ready to tidy in the piano roll
 
----
+To record a microphone or instrument, create an **Audio Track**, pick its input and record the same way. See the [manual](MANUAL.md#audio-track-instrument).
 
 **Automation:** right-click any knob or fader and pick Automate to get a lane under the tracks, or arm Record and move the control while the song plays. Click a lane to add points, drag to move them, right-click to remove. See the [manual](MANUAL.md#automation-lanes).
+
+---
 
 ## The Main Mixer
 
@@ -233,6 +248,8 @@ Eight console strips (one per Hardware Interface stereo pair) plus the Master Se
 - **M**/**S** light up as filled buttons (not just coloured text) when active, so mute/solo state is unmistakable at a glance
 - **Solo** works console-style: soloing any channel silences the others (click-free, smoothed)
 - The **Master Section** has the master fader and stereo L/R meters
+
+The **FX** button on a strip adds an insert effect and cables it in for you.
 
 Strip processing (smoothed gains, equal-power pan) runs inside the audio engine.
 
@@ -248,7 +265,7 @@ Two octaves, laid out like a piano:
  notes:       C3............  C4..............C5
 ```
 
-Drum devices also audition from keys (Drum Sampler channels sit on C2-G2; Drum Machine pads on C2/D2/F#2/D#2). Notes route to whichever device holds Master Keyboard Input. Loop Slicer is the exception to "key = pitch": ROOT..ROOT+N-1 each select a *slice*, and ROOT-1 retriggers the whole loop.
+The computer keyboard starts at C3, so it doesn't reach the drum notes (Drum Sampler channels on C2-G2, Drum Machine pads on C2/D2/D#2/F#2): play those from the piano roll's keyboard or a MIDI keyboard. Notes route to whichever device holds Master Keyboard Input. Loop Slicer is the exception to "key = pitch": ROOT..ROOT+N-1 each select a *slice*, and ROOT-1 retriggers the whole loop.
 
 ### Hardware MIDI input
 
@@ -303,11 +320,15 @@ The codebase is organised as one module per concern:
 ```
 src/
   main.rs        entry point, window/icon setup
+  lib.rs         the engine as a library, for other programs
   app.rs         top-level state, layout, key handling, file actions
   engine.rs      the audio thread: cpal callback, transport clock,
                  metronome, mixer strips, command/graph/song rings
   graph.rs       rack model + compiled audio graph
   song.rs        tracks/clips/notes + compiled event list
+  record.rs      audio recording to WAV takes
+  editor.rs      VST3 plugin editor windows
+  midi_import.rs / midi_export.rs   Standard MIDI Files
   project.rs     .orsn save/load (serde)
   export.rs      offline WAV renderer
   sample.rs      audio file decoding (symphonia) + sample cache
@@ -328,7 +349,7 @@ Key design decisions:
 - **Parameters are a flat `Vec<f32>` per device**, mirrored UI-side (source of truth) and pushed as commands. Sample/plugin references live in per-device "slots" persisted as paths
 - **Song playback** compiles clips into a beat-sorted event list; the engine walks it with a cursor, reseeking on seek/loop/edit
 
-Tests (`cargo test`) cover project round-trips, audio decoding, offline export rendering, undo/redo history, hardware MIDI input (against a real virtual ALSA port, not just message parsing), and (when a VST3 is installed) end-to-end plugin hosting.
+Tests (`cargo test`) cover project round-trips, audio decoding, offline export rendering, undo/redo history, hardware MIDI input (against a real virtual ALSA port, not just message parsing), and (when a VST3 is installed) end-to-end plugin hosting. `tests/ui.rs` drives the interface headlessly.
 
 ---
 
@@ -336,8 +357,11 @@ Tests (`cargo test`) cover project round-trips, audio decoding, offline export r
 
 Honest list of what's not there yet:
 
-- **VST3 plugin GUIs are not embedded** - plugins get a generic knob panel (first 64 parameters). GUI embedding is a possible future phase
+- **VST3 plugin editors open in floating windows**, not inside the rack; the faceplate's own knobs cover only the first 64 parameters
 - **Audio recording is simple** - default system input only, monitoring is a plain MONITOR button (use headphones), latency compensation relies on what the sound driver reports, one take per loop pass
+- **MIDI import ignores** pitch bend, the mod wheel and other controllers, apart from the sustain pedal
+- **MIDI keyboard input** has been tested against a virtual port only, not a physical controller
+- **Step Sequencer** outputs CV and gate, not notes
 - Rack cable edits briefly reload any VST3 plugin in the rack (settings survive)
 
 ## A note on legality and content

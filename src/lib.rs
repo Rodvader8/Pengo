@@ -1,10 +1,7 @@
 //! Pengo as a library.
 //!
 //! The crate is both a binary (the DAW) and a library, so other tools can
-//! drive the same engine without duplicating it. Jazz Lab Player is the first:
-//! it links this, never calls `eframe::run_native`, and is therefore headless.
-//! The device modules carry their own UI code, but linking egui without
-//! opening a window costs only compile time.
+//! drive the same engine without duplicating it.
 
 pub mod app;
 pub mod devices;
