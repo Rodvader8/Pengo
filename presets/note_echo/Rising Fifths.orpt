@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "kind": "NoteEcho",
+  "name": "Rising Fifths",
+  "category": "Pitched",
+  "description": "Each repeat a fifth higher.",
+  "params": [
+    4.0,
+    3.0,
+    0.65,
+    7.0,
+    0.5
+  ],
+  "samples": []
+}

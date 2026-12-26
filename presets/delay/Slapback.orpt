@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "kind": "Delay",
+  "name": "Slapback",
+  "category": "Short",
+  "description": "One quick repeat for vocals and guitar.",
+  "params": [
+    110.0,
+    0.0,
+    0.28,
+    0.0,
+    0.0,
+    1.0,
+    7000.0
+  ],
+  "samples": []
+}

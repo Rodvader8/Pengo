@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "kind": "ScalesChords",
+  "name": "E Power Chords",
+  "category": "Chords",
+  "description": "Root and fifth from E minor.",
+  "params": [
+    4.0,
+    1.0,
+    5.0,
+    0.0
+  ],
+  "samples": []
+}

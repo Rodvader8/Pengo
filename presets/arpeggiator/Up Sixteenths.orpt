@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "kind": "Arpeggiator",
+  "name": "Up Sixteenths",
+  "category": "Classic",
+  "description": "Two octaves rising.",
+  "params": [
+    0.0,
+    3.0,
+    2.0,
+    0.5,
+    0.0
+  ],
+  "samples": []
+}

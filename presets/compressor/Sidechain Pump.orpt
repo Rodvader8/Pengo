@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "kind": "Compressor",
+  "name": "Sidechain Pump",
+  "category": "Ducking",
+  "description": "Patch a kick into SC L/R to duck.",
+  "params": [
+    -28.0,
+    8.0,
+    1.0,
+    180.0,
+    0.0,
+    3.0,
+    1.0,
+    1.0
+  ],
+  "samples": []
+}

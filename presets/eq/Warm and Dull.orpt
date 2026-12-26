@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "kind": "Eq2",
+  "name": "Warm and Dull",
+  "category": "Tone",
+  "description": "Softer top, fuller bottom.",
+  "params": [
+    180.0,
+    3.0,
+    3000.0,
+    0.0,
+    0.7,
+    0.9,
+    80.0,
+    0.0,
+    0.9,
+    7000.0,
+    -5.0,
+    0.7
+  ],
+  "samples": []
+}

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "kind": "Eq2",
+  "name": "Kick Weight",
+  "category": "Drums",
+  "description": "Low thump and a touch of click.",
+  "params": [
+    350.0,
+    -3.0,
+    3500.0,
+    3.0,
+    1.0,
+    1.2,
+    60.0,
+    5.0,
+    1.1,
+    8000.0,
+    0.0,
+    0.9
+  ],
+  "samples": []
+}

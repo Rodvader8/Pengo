@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "kind": "Eq2",
+  "name": "Low Cut Mud",
+  "category": "Mix",
+  "description": "Eases the boxy low mids.",
+  "params": [
+    300.0,
+    -4.0,
+    3000.0,
+    0.0,
+    1.2,
+    0.9,
+    80.0,
+    0.0,
+    0.9,
+    8000.0,
+    0.0,
+    0.9
+  ],
+  "samples": []
+}

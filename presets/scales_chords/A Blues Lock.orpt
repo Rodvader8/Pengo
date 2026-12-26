@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "kind": "ScalesChords",
+  "name": "A Blues Lock",
+  "category": "Scales",
+  "description": "Snaps every key to A blues.",
+  "params": [
+    9.0,
+    7.0,
+    0.0,
+    0.0
+  ],
+  "samples": []
+}

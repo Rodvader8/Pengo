@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "kind": "Arpeggiator",
+  "name": "Triplet Fall",
+  "category": "Triplets",
+  "description": "Falling 1/8 triplets.",
+  "params": [
+    1.0,
+    2.0,
+    2.0,
+    0.6,
+    0.0
+  ],
+  "samples": []
+}

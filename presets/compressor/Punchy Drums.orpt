@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "kind": "Compressor",
+  "name": "Punchy Drums",
+  "category": "Drums",
+  "description": "Slow attack keeps the hit, fast release.",
+  "params": [
+    -20.0,
+    4.0,
+    25.0,
+    90.0,
+    4.0,
+    3.0,
+    0.0,
+    1.0
+  ],
+  "samples": []
+}

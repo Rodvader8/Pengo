@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "kind": "Reverb",
+  "name": "Small Room",
+  "category": "Rooms",
+  "description": "Short and close.",
+  "params": [
+    0.25,
+    0.6,
+    0.22,
+    0.0,
+    0.7,
+    9000.0
+  ],
+  "samples": []
+}

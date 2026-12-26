@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "kind": "Arpeggiator",
+  "name": "Held Random",
+  "category": "Hold",
+  "description": "Random order that keeps playing.",
+  "params": [
+    4.0,
+    3.0,
+    3.0,
+    0.35,
+    1.0
+  ],
+  "samples": []
+}

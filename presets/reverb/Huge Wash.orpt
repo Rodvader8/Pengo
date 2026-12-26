@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "kind": "Reverb",
+  "name": "Huge Wash",
+  "category": "Halls",
+  "description": "Very long tail for pads.",
+  "params": [
+    0.95,
+    0.3,
+    0.45,
+    30.0,
+    1.0,
+    6000.0
+  ],
+  "samples": []
+}

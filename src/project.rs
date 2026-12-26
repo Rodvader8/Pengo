@@ -468,6 +468,30 @@ mod tests {
         }
     }
 
+    /// Every shipped effect and player patch loads into its own folder's
+    /// device kind with the full parameter count.
+    #[test]
+    fn factory_patches_all_load() {
+        use DeviceKind::*;
+        for kind in [Delay, Reverb, Eq2, Compressor, Arpeggiator, ScalesChords, NoteEcho] {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("presets")
+                .join(crate::devices::preset_slug(kind));
+            let mut count = 0;
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_none_or(|ext| ext != "orpt") {
+                    continue;
+                }
+                let patch = load_patch(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+                assert_eq!(patch.kind, kind, "{path:?}");
+                assert_eq!(patch.params.len(), crate::devices::default_params(kind).len(), "{path:?}");
+                count += 1;
+            }
+            assert_eq!(count, 4, "{dir:?}");
+        }
+    }
+
     /// Beyond "the JSON parses": every patch must actually produce clean,
     /// audible sound when played, not silence or a NaN/Inf blowup from a
     /// bad param combination (e.g. resonance driving the filter unstable).

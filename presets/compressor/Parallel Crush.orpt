@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "kind": "Compressor",
+  "name": "Parallel Crush",
+  "category": "Drums",
+  "description": "Hard squash blended under the dry signal.",
+  "params": [
+    -32.0,
+    10.0,
+    2.0,
+    120.0,
+    8.0,
+    0.0,
+    0.0,
+    0.35
+  ],
+  "samples": []
+}

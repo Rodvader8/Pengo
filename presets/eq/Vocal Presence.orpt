@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "kind": "Eq2",
+  "name": "Vocal Presence",
+  "category": "Voice",
+  "description": "Less mud, more presence and air.",
+  "params": [
+    250.0,
+    -3.0,
+    3000.0,
+    3.0,
+    1.0,
+    0.9,
+    80.0,
+    0.0,
+    0.9,
+    11000.0,
+    2.0,
+    0.7
+  ],
+  "samples": []
+}

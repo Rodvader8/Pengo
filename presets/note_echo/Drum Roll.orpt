@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "kind": "NoteEcho",
+  "name": "Drum Roll",
+  "category": "Rolls",
+  "description": "Fast 1/32 repeats.",
+  "params": [
+    6.0,
+    6.0,
+    0.85,
+    0.0,
+    0.4
+  ],
+  "samples": []
+}

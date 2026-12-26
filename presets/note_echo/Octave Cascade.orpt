@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "kind": "NoteEcho",
+  "name": "Octave Cascade",
+  "category": "Pitched",
+  "description": "Dotted 1/8 repeats dropping an octave.",
+  "params": [
+    1.0,
+    2.0,
+    0.75,
+    -12.0,
+    0.6
+  ],
+  "samples": []
+}

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "kind": "Arpeggiator",
+  "name": "Bouncing Eighths",
+  "category": "Classic",
+  "description": "Up and down, legato-ish.",
+  "params": [
+    2.0,
+    1.0,
+    2.0,
+    0.75,
+    0.0
+  ],
+  "samples": []
+}

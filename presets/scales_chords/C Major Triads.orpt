@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "kind": "ScalesChords",
+  "name": "C Major Triads",
+  "category": "Chords",
+  "description": "One finger, in-key triads.",
+  "params": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+  ],
+  "samples": []
+}

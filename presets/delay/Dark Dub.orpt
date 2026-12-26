@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "kind": "Delay",
+  "name": "Dark Dub",
+  "category": "Long",
+  "description": "Long, heavily filtered repeats.",
+  "params": [
+    450.0,
+    0.72,
+    0.35,
+    1.0,
+    0.0,
+    1.0,
+    1800.0
+  ],
+  "samples": []
+}

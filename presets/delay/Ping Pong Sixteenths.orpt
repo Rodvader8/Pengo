@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "kind": "Delay",
+  "name": "Ping Pong Sixteenths",
+  "category": "Tempo",
+  "description": "1/16 repeats bouncing left and right.",
+  "params": [
+    300.0,
+    0.55,
+    0.3,
+    1.0,
+    1.0,
+    3.0,
+    8000.0
+  ],
+  "samples": []
+}

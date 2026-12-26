@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "kind": "Reverb",
+  "name": "Vocal Hall",
+  "category": "Halls",
+  "description": "Hall with predelay so words stay clear.",
+  "params": [
+    0.75,
+    0.45,
+    0.25,
+    45.0,
+    1.0,
+    8000.0
+  ],
+  "samples": []
+}

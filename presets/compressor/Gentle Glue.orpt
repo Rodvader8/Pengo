@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "kind": "Compressor",
+  "name": "Gentle Glue",
+  "category": "Mix",
+  "description": "Light squeeze across a whole group.",
+  "params": [
+    -14.0,
+    2.0,
+    30.0,
+    200.0,
+    2.0,
+    9.0,
+    0.0,
+    1.0
+  ],
+  "samples": []
+}

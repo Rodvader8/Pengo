@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "kind": "Reverb",
+  "name": "Drum Plate",
+  "category": "Plates",
+  "description": "Bright, wide plate for snares.",
+  "params": [
+    0.55,
+    0.15,
+    0.28,
+    12.0,
+    1.0,
+    12000.0
+  ],
+  "samples": []
+}
