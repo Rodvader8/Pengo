@@ -448,6 +448,57 @@ pub fn fold_rect(device_rect: Rect) -> Rect {
     Rect::from_center_size(device_rect.right_top() + vec2(-28.0, 15.0), vec2(18.0, 18.0))
 }
 
+/// Fine horizontal grain over a faceplate: one small noise texture, made once
+/// and tiled, so it costs a single textured quad per device.
+fn brushed_metal(painter: &egui::Painter, rect: Rect) {
+    const SIZE: [usize; 2] = [512, 128];
+    let id = egui::Id::new("brushed_metal");
+    let ctx = painter.ctx();
+    let texture = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let mut seed = 0x2545_f491_u32;
+        let mut noise = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32 / u32::MAX as f32) - 0.5
+        };
+        let mut pixels = Vec::with_capacity(SIZE[0] * SIZE[1]);
+        for _ in 0..SIZE[1] {
+            // A tone per line, then short streaks that drift along it.
+            let line = noise();
+            let mut streak = 0.0;
+            for _ in 0..SIZE[0] {
+                streak = streak * 0.85 + noise() * 0.2;
+                let v = line * 0.6 + streak;
+                let alpha = (v.abs() * 13.0).min(9.0) as u8;
+                pixels.push(if v > 0.0 {
+                    Color32::from_white_alpha(alpha)
+                } else {
+                    Color32::from_black_alpha(alpha * 2)
+                });
+            }
+        }
+        let texture = ctx.load_texture("brushed_metal", egui::ColorImage::new(SIZE, pixels), egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    });
+    // Tiled by hand: the last row and column are cut to fit.
+    let tile = vec2(SIZE[0] as f32, SIZE[1] as f32);
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let mut y = rect.top();
+    while y < rect.bottom() {
+        let mut x = rect.left();
+        while x < rect.right() {
+            let part = Rect::from_min_max(egui::pos2(x, y), (egui::pos2(x, y) + tile).min(rect.max));
+            let uv = Rect::from_min_size(egui::Pos2::ZERO, part.size() / tile);
+            mesh.add_rect_with_uv(part, uv, Color32::WHITE);
+            x += tile.x;
+        }
+        y += tile.y;
+    }
+    painter.add(mesh);
+}
+
 /// Paints a device faceplate background with corner screws, the device
 /// name and an LCD-style patch-name display on the left edge. If
 /// `fold` is `Some(collapsed)`, also paints a fold/unfold arrow near the
@@ -494,6 +545,7 @@ pub fn faceplate(
     }
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, base);
+    brushed_metal(painter, rect.shrink(1.0));
     // Subtle bevel.
     painter.rect_stroke(
         rect.shrink(0.5),
