@@ -7,6 +7,7 @@ use std::path::PathBuf;
 // To add a device: see .claude/skills/add-device.
 
 mod arp;
+pub mod audio_track;
 mod chords;
 pub mod combinator;
 mod comp;
@@ -55,6 +56,7 @@ pub enum DeviceKind {
     ScalesChords,
     NoteEcho,
     Combinator,
+    AudioTrack,
 }
 
 /// Order shown in the CREATE palette.
@@ -82,6 +84,7 @@ pub const ALL_KINDS: &[DeviceKind] = &[
     DeviceKind::ScalesChords,
     DeviceKind::NoteEcho,
     DeviceKind::Combinator,
+    DeviceKind::AudioTrack,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -137,6 +140,7 @@ pub fn name(kind: DeviceKind) -> &'static str {
         DeviceKind::ScalesChords => "Scales & Chords",
         DeviceKind::NoteEcho => "Note Echo",
         DeviceKind::Combinator => "Combinator",
+        DeviceKind::AudioTrack => "Audio Track",
     }
 }
 
@@ -174,6 +178,7 @@ pub fn preset_slug(kind: DeviceKind) -> &'static str {
         DeviceKind::ScalesChords => "scales_chords",
         DeviceKind::NoteEcho => "note_echo",
         DeviceKind::Combinator => "combinator",
+        DeviceKind::AudioTrack => "audio_track",
     }
 }
 
@@ -203,6 +208,7 @@ pub fn playable(kind: DeviceKind) -> bool {
             | DeviceKind::ScalesChords
             | DeviceKind::NoteEcho
             | DeviceKind::Combinator
+            | DeviceKind::AudioTrack
     )
 }
 
@@ -271,7 +277,7 @@ pub fn inputs(kind: DeviceKind) -> &'static [PortSpec] {
         DeviceKind::Compressor => &comp::INPUTS,
         DeviceKind::SpiderCv => &spider_cv::INPUTS,
         DeviceKind::Matrix => &[],
-        DeviceKind::Arpeggiator | DeviceKind::ScalesChords | DeviceKind::NoteEcho | DeviceKind::Combinator => &[],
+        DeviceKind::Arpeggiator | DeviceKind::ScalesChords | DeviceKind::NoteEcho | DeviceKind::Combinator | DeviceKind::AudioTrack => &[],
         DeviceKind::Delay | DeviceKind::Reverb | DeviceKind::Eq2 | DeviceKind::GainTool => {
             &STEREO_IN
         }
@@ -320,6 +326,7 @@ pub fn default_params(kind: DeviceKind) -> Vec<f32> {
         DeviceKind::ScalesChords => chords::default_params(),
         DeviceKind::NoteEcho => echo::default_params(),
         DeviceKind::Combinator => combinator::default_params(),
+        DeviceKind::AudioTrack => audio_track::default_params(),
     }
 }
 
@@ -366,6 +373,7 @@ pub fn height_units(kind: DeviceKind) -> u32 {
         DeviceKind::Matrix => 2,
         DeviceKind::Arpeggiator | DeviceKind::ScalesChords | DeviceKind::NoteEcho => 2,
         DeviceKind::Combinator => 3,
+        DeviceKind::AudioTrack => 2,
         _ => 1,
     }
 }
@@ -395,6 +403,7 @@ pub fn panel_color(kind: DeviceKind) -> Color32 {
         DeviceKind::ScalesChords => Color32::from_rgb(58, 52, 74),
         DeviceKind::NoteEcho => Color32::from_rgb(70, 58, 46),
         DeviceKind::Combinator => Color32::from_rgb(40, 40, 46),
+        DeviceKind::AudioTrack => Color32::from_rgb(78, 44, 48),
     }
 }
 
@@ -451,6 +460,7 @@ pub fn front_ui(
         DeviceKind::NoteEcho => echo::front_ui(params, live, ui, &mut changes),
         // Drawn by the rack, which knows the other devices.
         DeviceKind::Combinator => {}
+        DeviceKind::AudioTrack => audio_track::front_ui(params, live, ui, &mut changes),
     }
     (changes, samples_changed)
 }
@@ -513,6 +523,7 @@ pub fn make_dsp(
         DeviceKind::ScalesChords => Box::new(chords::Dsp::new(params)),
         DeviceKind::NoteEcho => Box::new(echo::Dsp::new(params)),
         DeviceKind::Combinator => Box::new(combinator::Dsp::new()),
+        DeviceKind::AudioTrack => Box::new(audio_track::Dsp::new(params)),
     }
 }
 

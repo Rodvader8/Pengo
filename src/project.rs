@@ -522,6 +522,7 @@ mod tests {
                     length: 1.0,
                     velocity: 1.0,
                 }],
+                audio: None,
             }],
             snap: 0.5, // non-default: must survive the round trip
             via_cv: true, // non-default: must survive the round trip

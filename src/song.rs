@@ -20,6 +20,38 @@ pub struct Clip {
     pub start: f64,
     pub length: f64,
     pub notes: Vec<Note>,
+    /// Audio Track clips: the recorded file, played from the clip's start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<std::path::PathBuf>,
+}
+
+/// A recorded clip, loaded and ready for the audio thread.
+pub struct AudioRegion {
+    pub device: DeviceId,
+    pub start: f64,
+    pub length: f64,
+    pub data: std::sync::Arc<crate::sample::SampleData>,
+}
+
+/// The stretch of song one audio block covers.
+pub struct AudioSpan {
+    pub start_beats: f64,
+    pub beats_per_sample: f64,
+    pub tempo_bpm: f64,
+    pub frames: usize,
+    /// Loop (start, end), if playback is heading for its end.
+    pub wrap: Option<(f64, f64)>,
+}
+
+impl AudioSpan {
+    /// Song position of frame `i`.
+    pub fn beat(&self, i: usize) -> f64 {
+        let beat = self.start_beats + i as f64 * self.beats_per_sample;
+        match self.wrap {
+            Some((start, end)) if beat >= end => beat - (end - start),
+            _ => beat,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -235,7 +267,25 @@ impl Song {
                 last: f32::NAN,
             })
             .collect();
-        Box::new(CompiledSong { events, lanes })
+        Box::new(CompiledSong { events, lanes, audio: Vec::new() })
+    }
+
+    /// `compile`, plus the recorded clips. A file that won't load is silent.
+    pub fn compile_with_audio(&self, cache: &mut crate::sample::SampleCache) -> Box<CompiledSong> {
+        let mut song = self.compile();
+        for track in &self.tracks {
+            for clip in &track.clips {
+                if let Some(data) = clip.audio.as_ref().and_then(|file| cache.get_or_load(file)) {
+                    song.audio.push(AudioRegion {
+                        device: track.device,
+                        start: clip.start,
+                        length: clip.length,
+                        data,
+                    });
+                }
+            }
+        }
+        song
     }
 }
 
@@ -252,6 +302,7 @@ pub struct NoteEvent {
 pub struct CompiledSong {
     pub events: Vec<NoteEvent>,
     pub lanes: Vec<CompiledLane>,
+    pub audio: Vec<AudioRegion>,
 }
 
 pub struct CompiledLane {

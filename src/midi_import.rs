@@ -188,6 +188,7 @@ mod tests {
                     Note { key: 60, start: 0.0, length: 1.0, velocity: 1.0 },
                     Note { key: 64, start: 2.0, length: 1.5, velocity: 0.6 },
                 ],
+                audio: None,
             }],
             snap: crate::song::default_snap(),
             via_cv: false,

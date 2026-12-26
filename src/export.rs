@@ -57,7 +57,7 @@ pub fn render_wav(
     stems: bool,
 ) -> Result<Vec<std::path::PathBuf>, String> {
     let mut graph = spec.rack.compile(spec.sample_rate, cache);
-    let mut compiled = spec.song.compile();
+    let mut compiled = spec.song.compile_with_audio(cache);
 
     // Mixer settings, local so automation can move them.
     let any_solo = spec.mixer.solos.iter().any(|s| *s);
@@ -190,6 +190,18 @@ pub fn render_wav(
             playing: in_song,
             start_beats,
         };
+        if in_song {
+            let span = crate::song::AudioSpan {
+                start_beats,
+                beats_per_sample,
+                tempo_bpm: spec.tempo_bpm,
+                frames: block,
+                wrap: None,
+            };
+            for region in &compiled.audio {
+                graph.play_audio(region, &span);
+            }
+        }
         graph.process(block, &ctx);
 
         for i in 0..block {
@@ -256,6 +268,7 @@ mod tests {
                     length: 2.0,
                     velocity: 1.0,
                 }],
+                audio: None,
             }],
             snap: crate::song::default_snap(),
             via_cv: false,
@@ -309,6 +322,7 @@ mod tests {
                 start: 0.0,
                 length: 4.0,
                 notes: vec![Note { key: 60, start: 0.0, length: 4.0, velocity: 1.0 }],
+                audio: None,
             }],
             snap: crate::song::default_snap(),
             via_cv: false,
@@ -346,5 +360,55 @@ mod tests {
         let peak = |from: usize, to: usize| *samples[from * 44100..to * 44100].iter().max().unwrap();
         assert_eq!(peak(0, 1), 0, "fader is down for the first beats");
         assert!(peak(3, 4) > 2000, "fader came back up: {}", peak(3, 4));
+    }
+
+    #[test]
+    fn export_includes_recorded_audio() {
+        let take = std::env::temp_dir().join("pengo_export_take.wav");
+        let wav = hound::WavSpec {
+            channels: 1,
+            sample_rate: 8000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut writer = hound::WavWriter::create(&take, wav).unwrap();
+        for _ in 0..8000 {
+            writer.write_sample(0.5f32).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let mut rack = Rack::new();
+        let track = rack.add_device(DeviceKind::AudioTrack);
+        let mut song = Song::default();
+        song.sync_tracks(&rack);
+        assert_eq!(song.tracks[0].device, track);
+        song.tracks[0].clips.push(Clip {
+            start: 2.0,
+            length: 2.0,
+            notes: Vec::new(),
+            audio: Some(take.clone()),
+        });
+
+        let path = std::env::temp_dir().join("pengo_export_audio_test.wav");
+        let spec = ExportSpec {
+            rack: &rack,
+            song: &song,
+            mixer: &MixerState::default(),
+            tempo_bpm: 120.0,
+            sample_rate: 44100.0,
+            end_beats: 4.0,
+        };
+        let files =
+            render_wav(&spec, &mut SampleCache::default(), &path, false).expect("render");
+        let samples: Vec<u16> = hound::WavReader::open(&files[0])
+            .expect("open wav")
+            .samples::<i16>()
+            .map(|s| s.unwrap().unsigned_abs())
+            .collect();
+        std::fs::remove_file(&files[0]).ok();
+        std::fs::remove_file(&take).ok();
+        let peak = |from: usize, to: usize| *samples[from * 44100..to * 44100].iter().max().unwrap();
+        assert_eq!(peak(0, 2), 0, "nothing before the clip");
+        assert!(peak(2, 3) > 2000, "the take is in the mix: {}", peak(2, 3));
     }
 }

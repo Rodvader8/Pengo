@@ -1,0 +1,211 @@
+use crate::graph::DeviceId;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::path::{Path, PathBuf};
+
+// Audio recording, UI side. The input stream's callback only copies samples
+// into a ring buffer; the UI drains it every frame and writes a WAV file when
+// the take ends.
+
+/// Seconds of input the ring holds if the UI stalls.
+const RING_SECONDS: usize = 10;
+
+/// An open input: interleaved samples arriving in a ring buffer.
+pub struct Capture {
+    _stream: Option<cpal::Stream>,
+    samples: rtrb::Consumer<f32>,
+    sample_rate: u32,
+    channels: usize,
+}
+
+impl Capture {
+    /// A capture fed by hand, for tests: no sound card involved.
+    pub fn manual(sample_rate: u32, channels: usize) -> (Self, rtrb::Producer<f32>) {
+        let (tx, rx) = rtrb::RingBuffer::new(sample_rate as usize * channels * RING_SECONDS);
+        (Self { _stream: None, samples: rx, sample_rate, channels }, tx)
+    }
+}
+
+/// Start listening on the system's default input.
+pub fn open_input() -> Result<Capture, String> {
+    let device = cpal::default_host()
+        .default_input_device()
+        .ok_or("no audio input device found")?;
+    let supported = device
+        .default_input_config()
+        .map_err(|e| format!("no default input config: {e}"))?;
+    let config: cpal::StreamConfig = supported.into();
+    let (mut capture, mut tx) = Capture::manual(config.sample_rate, config.channels as usize);
+    let stream = device
+        .build_input_stream(
+            config,
+            move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                for &sample in data {
+                    // Full ring: drop rather than block the audio thread.
+                    if tx.push(sample).is_err() {
+                        break;
+                    }
+                }
+            },
+            |err| eprintln!("audio input error: {err}"),
+            None,
+        )
+        .map_err(|e| format!("could not open the input: {e}"))?;
+    stream.play().map_err(|e| format!("could not start recording: {e}"))?;
+    capture._stream = Some(stream);
+    Ok(capture)
+}
+
+/// One recording in progress.
+pub struct Take {
+    pub device: DeviceId,
+    capture: Capture,
+    /// Which input(s) to keep, see `devices::audio_track::INPUT_NAMES`.
+    input: usize,
+    /// Song position of the first sample kept, once any has arrived.
+    start: Option<f64>,
+    kept: Vec<f32>,
+    /// Loudest input sample in the last drain, for the level readout.
+    pub peak: f32,
+}
+
+/// A finished take: the file and where it goes on the timeline.
+pub struct Recorded {
+    pub file: PathBuf,
+    pub start: f64,
+    pub length: f64,
+}
+
+impl Take {
+    pub fn new(device: DeviceId, capture: Capture, input: usize) -> Self {
+        Self { device, capture, input, start: None, kept: Vec::new(), peak: 0.0 }
+    }
+
+    fn channels_out(&self) -> usize {
+        if self.input == 2 && self.capture.channels > 1 { 2 } else { 1 }
+    }
+
+    pub fn seconds(&self) -> f64 {
+        (self.kept.len() / self.channels_out()) as f64 / self.capture.sample_rate as f64
+    }
+
+    /// Collect what has arrived. `position` is the song position now.
+    pub fn drain(&mut self, position: f64, tempo_bpm: f64) {
+        let channels = self.capture.channels;
+        let frames = self.capture.samples.slots() / channels;
+        if frames == 0 {
+            return;
+        }
+        let out = self.channels_out();
+        let first = if out == 2 { 0 } else { self.input.min(channels - 1) };
+        // These samples end at `position`, so the take started that far back.
+        let mut skip = 0;
+        if self.start.is_none() {
+            let beats_per_frame = tempo_bpm / 60.0 / self.capture.sample_rate as f64;
+            let start = position - frames as f64 * beats_per_frame;
+            if start < 0.0 {
+                skip = ((-start / beats_per_frame).ceil() as usize).min(frames);
+            }
+            self.start = Some(start.max(0.0));
+        }
+        self.peak = 0.0;
+        for frame in 0..frames {
+            for channel in 0..channels {
+                let Ok(sample) = self.capture.samples.pop() else { return };
+                if frame >= skip && channel >= first && channel < first + out {
+                    self.kept.push(sample);
+                    self.peak = self.peak.max(sample.abs());
+                }
+            }
+        }
+    }
+
+    /// Write the file. `end` cuts the take off at that song position.
+    /// `None` if nothing was heard.
+    pub fn finish(self, dir: &Path, tempo_bpm: f64, end: Option<f64>) -> Result<Option<Recorded>, String> {
+        let Some(start) = self.start else { return Ok(None) };
+        let mut length = self.seconds() * tempo_bpm / 60.0;
+        if let Some(end) = end {
+            length = length.min(end - start);
+        }
+        if length <= 0.0 {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+        let file = free_name(dir);
+        let spec = hound::WavSpec {
+            channels: self.channels_out() as u16,
+            sample_rate: self.capture.sample_rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let fail = |e: hound::Error| format!("can't write {}: {e}", file.display());
+        let mut writer = hound::WavWriter::create(&file, spec).map_err(fail)?;
+        for &sample in &self.kept {
+            writer.write_sample(sample).map_err(fail)?;
+        }
+        writer.finalize().map_err(fail)?;
+        Ok(Some(Recorded { file, start, length }))
+    }
+}
+
+/// `take-<seconds since 1970>.wav`, numbered if that one is taken: an earlier
+/// take is never overwritten.
+fn free_name(dir: &Path) -> PathBuf {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut path = dir.join(format!("take-{now}.wav"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("take-{now}-{n}.wav"));
+        n += 1;
+    }
+    path
+}
+
+/// Where takes are kept.
+pub fn default_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    home.join("Music").join("Pengo Recordings")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_take_keeps_the_chosen_input_and_lines_up_with_the_song() {
+        let (capture, mut input) = Capture::manual(1000, 2);
+        let mut take = Take::new(1, capture, 1);
+        for _ in 0..2000 {
+            input.push(0.1).unwrap();
+            input.push(0.7).unwrap();
+        }
+        // 120 BPM: 2 s of audio is 4 beats, ending at beat 12.
+        take.drain(12.0, 120.0);
+        assert_eq!(take.seconds(), 2.0);
+        let dir = std::env::temp_dir().join(format!("pengo_take_{}", std::process::id()));
+        let done = take.finish(&dir, 120.0, Some(11.0)).unwrap().unwrap();
+        assert_eq!((done.start, done.length), (8.0, 3.0), "cut off at the end given");
+        let mut reader = hound::WavReader::open(&done.file).unwrap();
+        assert_eq!(reader.spec().channels, 1);
+        assert_eq!(reader.samples::<f32>().next().unwrap().unwrap(), 0.7);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod hardware {
+    /// Needs a real input: `cargo test hardware -- --ignored`. Counts what
+    /// arrives and throws it away; nothing is kept.
+    #[test]
+    #[ignore]
+    fn the_default_input_delivers_samples() {
+        let capture = super::open_input().expect("open the default input");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let frames = capture.samples.slots() / capture.channels;
+        println!("{frames} frames, {} channels at {} Hz", capture.channels, capture.sample_rate);
+        assert!(frames > 0);
+    }
+}

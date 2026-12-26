@@ -1,3 +1,8 @@
+use crate::devices::DeviceKind;
+use crate::sample::SampleData;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 use crate::devices;
 use crate::graph::{DeviceId, Rack};
 use crate::song::{Lane, Clip, Note, Song};
@@ -176,6 +181,10 @@ fn lane_list(song: &mut Song, rack: &Rack, ui: &mut Ui) -> bool {
 }
 
 pub struct SeqUi {
+    /// Audio of the recorded clips, for drawing them.
+    pub waves: HashMap<PathBuf, Arc<SampleData>>,
+    /// The take being recorded: its track's device and start beat.
+    pub recording: Option<(DeviceId, f64)>,
     pub open_clip: Option<(DeviceId, usize)>,
     /// Clip highlighted by a single click (copy/duplicate target).
     pub selected_clip: Option<(DeviceId, usize)>,
@@ -209,6 +218,8 @@ pub struct SeqUi {
 impl Default for SeqUi {
     fn default() -> Self {
         Self {
+            waves: HashMap::new(),
+            recording: None,
             open_clip: None,
             selected_clip: None,
             clipboard: None,
@@ -365,6 +376,8 @@ impl SeqUi {
         let device = target
             .filter(|d| song.tracks.iter().any(|t| t.device == *d))
             .unwrap_or(*source);
+        // Recorded audio only plays on an Audio Track: keep it on its own.
+        let device = if clip.audio.is_some() { *source } else { device };
         let Some(track) = song.track_mut(device) else {
             return false;
         };
@@ -669,6 +682,9 @@ impl SeqUi {
                     Stroke::new(1.0, theme::PANEL_EDGE)
                 };
                 painter.rect_stroke(clip_rect, 3.0, stroke, egui::StrokeKind::Inside);
+                if let Some(data) = clip.audio.as_ref().and_then(|f| self.waves.get(f)) {
+                    draw_wave(painter, clip_rect, data, 60.0 / transport.tempo_bpm / PPB as f64);
+                }
                 // Mini note preview.
                 for note in &clip.notes {
                     let nx = to_x(clip.start + note.start);
@@ -684,6 +700,17 @@ impl SeqUi {
                     );
                 }
             }
+        }
+
+        if let Some((device, start)) = self.recording
+            && let Some(row) = song.tracks.iter().position(|t| t.device == device)
+        {
+            let top = rect.top() + RULER_H + row as f32 * TRACK_H;
+            let take = Rect::from_min_max(
+                Pos2::new(to_x(start), top + 3.0),
+                Pos2::new(to_x(transport.position_beats).max(to_x(start)), top + TRACK_H - 3.0),
+            );
+            painter.rect_filled(take, 3.0, theme::REC_RED.linear_multiply(0.45));
         }
 
         changed |= self.lanes(song, rect, &response, ui);
@@ -788,7 +815,14 @@ impl SeqUi {
                     hit(song, pos).map(|(row, ci)| (song.tracks[row].device, ci));
             }
 
-            if response.double_clicked() {
+            // Audio clips come from recording and have no notes to edit.
+            let row = ((pos.y - rect.top() - RULER_H) / TRACK_H).max(0.0) as usize;
+            let audio_row = song
+                .tracks
+                .get(row)
+                .and_then(|t| rack.device(t.device))
+                .is_some_and(|d| d.kind == DeviceKind::AudioTrack);
+            if response.double_clicked() && !audio_row {
                 if let Some((row, ci)) = hit(song, pos) {
                     self.open_clip = Some((song.tracks[row].device, ci));
                 } else if !in_ruler {
@@ -800,6 +834,7 @@ impl SeqUi {
                             start: start.max(0.0),
                             length: bar_beats,
                             notes: Vec::new(),
+                            audio: None,
                         });
                         self.open_clip = Some((device, song.tracks[row].clips.len() - 1));
                         changed = true;
@@ -1586,6 +1621,33 @@ impl SeqUi {
     }
 }
 
+/// The waveform of a recorded clip, one vertical line per visible pixel.
+fn draw_wave(painter: &egui::Painter, clip: Rect, data: &SampleData, seconds_per_px: f64) {
+    let visible = clip.intersect(painter.clip_rect());
+    let frames = data.frames();
+    let per_px = seconds_per_px * data.sample_rate;
+    let half = clip.height() / 2.0 - 3.0;
+    let mut x = visible.left().floor();
+    while x < visible.right() {
+        let from = ((x - clip.left()).max(0.0) as f64 * per_px) as usize;
+        if from >= frames {
+            break;
+        }
+        let to = (from + per_px as usize + 1).min(frames);
+        // A few hundred samples a pixel is plenty for a picture.
+        let step = ((to - from) / 256).max(1);
+        let peak = data
+            .channels
+            .iter()
+            .flat_map(|c| c[from..to].iter().step_by(step))
+            .fold(0.0f32, |m, s| m.max(s.abs()))
+            .min(1.0);
+        let h = (peak * half).max(0.5);
+        painter.vline(x, clip.center().y - h..=clip.center().y + h, Stroke::new(1.0, Color32::from_white_alpha(170)));
+        x += 1.0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1654,6 +1716,7 @@ mod tests {
                             Note { key: 60, start: 0.0, length: 1.0, velocity: 1.0 },
                             Note { key: 64, start: 1.0, length: 1.0, velocity: 1.0 },
                         ],
+                        audio: None,
                     }],
                     snap: 0.25,
                     via_cv: false,
@@ -1661,7 +1724,7 @@ mod tests {
                 },
                 Track {
                     device: b,
-                    clips: vec![Clip { start: 0.0, length: 4.0, notes: Vec::new() }],
+                    clips: vec![Clip { start: 0.0, length: 4.0, notes: Vec::new(), audio: None }],
                     snap: 0.25,
                     via_cv: false,
                     midi_channel: None,

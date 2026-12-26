@@ -608,6 +608,9 @@ pub trait DeviceDsp: Send {
     }
 
     fn set_param(&mut self, index: usize, value: f32);
+    /// Audio Track only: mix a recorded clip into the block about to be
+    /// processed.
+    fn play_audio(&mut self, _region: &crate::song::AudioRegion, _span: &crate::song::AudioSpan) {}
     fn note_on(&mut self, _note: u8, _velocity: f32) {}
     fn note_off(&mut self, _note: u8) {}
     /// Called when the transport stops - release everything held.
@@ -751,6 +754,13 @@ impl CompiledGraph {
                     }
                 }
             }
+        }
+    }
+
+    /// Hand a clip to its track ahead of `process` (RT-safe).
+    pub fn play_audio(&mut self, region: &crate::song::AudioRegion, span: &crate::song::AudioSpan) {
+        if let Some(i) = self.node_index(region.device) {
+            self.nodes[i].dsp.play_audio(region, span);
         }
     }
 

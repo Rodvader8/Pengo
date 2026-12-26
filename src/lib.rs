@@ -18,6 +18,7 @@ pub mod midi_input;
 pub mod mixer_ui;
 pub mod plugin_host;
 pub mod project;
+pub mod record;
 pub mod rack_ui;
 pub mod sample;
 pub mod seq_ui;

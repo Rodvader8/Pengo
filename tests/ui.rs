@@ -235,3 +235,41 @@ fn a_combinator_takes_devices_and_their_knobs() {
     harness.run_steps(12);
     shot(&mut harness, "combinator_panel");
 }
+
+#[test]
+fn audio_is_recorded_onto_an_audio_track() {
+    let mut harness = app();
+    harness.run_steps(3);
+    create(&mut harness, "Audio Track");
+    shot(&mut harness, "audio_track");
+    // Fed by hand: no microphone is opened.
+    let (capture, mut input) = pengo::record::Capture::manual(8000, 2);
+    let dir = std::env::temp_dir().join(format!("pengo_ui_take_{}", std::process::id()));
+    harness.state_mut().set_record_source(capture, dir.clone());
+    harness.get_by_label("⏺").click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(3);
+    // Let the transport get past what is about to arrive.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    for i in 0..8000 {
+        let v = (i as f32 * 0.02).sin() * (i as f32 / 8000.0);
+        input.push(v).unwrap();
+        input.push(0.0).unwrap();
+    }
+    harness.run_steps(3);
+    shot(&mut harness, "audio_recording");
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(3);
+    shot(&mut harness, "audio_recorded");
+
+    let track = &harness.state().song().tracks[0];
+    assert_eq!(track.clips.len(), 1);
+    let clip = &track.clips[0];
+    let file = clip.audio.clone().expect("an audio clip");
+    // One second at the default 120 BPM.
+    assert!((clip.length - 2.0).abs() < 0.01, "{}", clip.length);
+    assert!(clip.start >= 0.0 && clip.notes.is_empty());
+    assert_eq!(hound::WavReader::open(&file).unwrap().duration(), 8000);
+    std::fs::remove_dir_all(&dir).ok();
+}

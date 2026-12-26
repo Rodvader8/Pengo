@@ -1,6 +1,6 @@
 use crate::devices::{self, DeviceKind, Smoothed};
 use crate::graph::{CompiledGraph, DeviceId, HARDWARE_ID, MAX_BLOCK, METERS, Meters, MIXER_CHANNELS, ProcessCtx};
-use crate::song::CompiledSong;
+use crate::song::{AudioSpan, CompiledSong};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -693,6 +693,20 @@ impl AudioState {
                     let send = strip.send * strip.gate.target;
                     [l * send, r * send]
                 }));
+                if playing && let Some(song) = &self.song {
+                    let block_start = ctx.start_beats;
+                    let span = AudioSpan {
+                        start_beats: block_start,
+                        beats_per_sample,
+                        tempo_bpm: self.tempo_bpm,
+                        frames: block,
+                        wrap: (self.loop_enabled && start_beats < self.loop_end)
+                            .then_some((self.loop_start, self.loop_end)),
+                    };
+                    for region in &song.audio {
+                        graph.play_audio(region, &span);
+                    }
+                }
                 graph.process(block, &ctx);
                 for (slot, &id) in screen_ids.iter().enumerate() {
                     if id != 0 {

@@ -181,6 +181,7 @@ mod tests {
                     // Starts past the clip's own length once shortened below.
                     Note { key: 67, start: 3.9, length: 1.0, velocity: 1.0 },
                 ],
+                audio: None,
             }],
             snap: crate::song::default_snap(),
             via_cv: false,

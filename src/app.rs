@@ -6,6 +6,7 @@ use crate::midi_input::MidiAction;
 use crate::mixer_ui::MixerState;
 use crate::project::{self, Project, ProjectRef};
 use crate::rack_ui::RackUi;
+use crate::record;
 use crate::sample::SampleCache;
 use crate::seq_ui::SeqUi;
 use crate::song::{Clip, Note, Song};
@@ -95,6 +96,14 @@ pub struct PengoApp {
     midi_down: HashMap<(u8, u8), Vec<DeviceId>>,
     /// Display name of the connected port, for the toolbar's MIDI menu.
     midi_port_name: Option<String>,
+    /// The audio recording in progress, and the song position last seen.
+    take: Option<(record::Take, f64)>,
+    /// Set when a take ends early (loop wrap, no input): no new one until
+    /// playback stops.
+    take_blocked: bool,
+    record_dir: PathBuf,
+    /// Stands in for the sound card in tests.
+    test_input: Option<record::Capture>,
 }
 
 impl PengoApp {
@@ -133,6 +142,10 @@ impl PengoApp {
             automated: Vec::new(),
             rec_lanes: HashMap::new(),
             rec_active: HashMap::new(),
+            take: None,
+            take_blocked: false,
+            record_dir: record::default_dir(),
+            test_input: None,
             rec_done: Vec::new(),
             prev_playing: false,
             project_path: None,
@@ -527,7 +540,7 @@ impl PengoApp {
                                 egui::ComboBox::from_id_salt(("midi_import_kind", i))
                                     .selected_text(devices::name(assignment.kind))
                                     .show_ui(ui, |ui| {
-                                        for &kind in devices::ALL_KINDS.iter().filter(|&&k| devices::playable(k) && !devices::is_player(k)) {
+                                        for &kind in devices::ALL_KINDS.iter().filter(|&&k| devices::playable(k) && !devices::is_player(k) && k != DeviceKind::AudioTrack) {
                                             ui.selectable_value(&mut assignment.kind, kind, devices::name(kind));
                                         }
                                     });
@@ -613,6 +626,7 @@ impl PengoApp {
                     start: 0.0,
                     length: track.length_beats,
                     notes: track.notes,
+                    audio: None,
                 });
             }
         }
@@ -727,6 +741,8 @@ impl PengoApp {
 
     /// Reset session state and push the whole model to the engine.
     fn after_project_change(&mut self) {
+        self.take = None;
+        self.seq_ui.waves.clear();
         // A new/opened project must not inherit the previous project's live
         // plugin instances (same device ids are common) - drop them so the
         // compile loads fresh ones with this project's saved state.
@@ -750,7 +766,7 @@ impl PengoApp {
             return;
         };
         let graph = self.rack.compile(sr, &mut self.sample_cache);
-        let song = self.song.compile();
+        let song = self.compile_song();
         self.automated = self.lane_keys();
         if let Some(engine) = self.transport.engine_mut() {
             engine.push_graph(graph);
@@ -783,10 +799,96 @@ impl PengoApp {
             self.automated.iter().filter(|key| !lanes.contains(key)).copied().collect();
         self.restore_controls(&dropped);
         self.automated = lanes;
-        let compiled = self.song.compile();
+        let compiled = self.compile_song();
         if let Some(engine) = self.transport.engine_mut() {
             engine.push_song(compiled);
         }
+    }
+
+    /// The song ready for the engine, with its recorded clips loaded (and
+    /// handed to the sequencer to draw).
+    fn compile_song(&mut self) -> Box<crate::song::CompiledSong> {
+        let compiled = self.song.compile_with_audio(&mut self.sample_cache);
+        for file in self.song.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| c.audio.as_ref()) {
+            if let Some(data) = self.sample_cache.get_or_load(file) {
+                self.seq_ui.waves.insert(file.clone(), data);
+            }
+        }
+        compiled
+    }
+
+    /// Start, feed and finish the audio take. Records while REC is on, the
+    /// transport runs and an Audio Track is selected.
+    fn record_audio(&mut self) {
+        let playing = self.transport.playing;
+        let armed = playing && self.transport.record_armed;
+        let position = self.transport.position_beats;
+        let tempo = self.transport.tempo_bpm;
+        if let Some((take, last)) = &mut self.take {
+            take.drain(position, tempo);
+            // A position that went backwards is the loop wrapping, or a seek.
+            let wrapped = position < *last;
+            *last = position.max(*last);
+            if wrapped {
+                let end = self.transport.loop_enabled.then_some(self.transport.loop_end_beats);
+                let end = end.unwrap_or(*last);
+                self.take_blocked = true;
+                self.finish_take(Some(end));
+            } else if !armed {
+                self.finish_take(None);
+            }
+        } else if armed && !self.take_blocked {
+            let selected = self.rack_ui.selected.and_then(|id| self.rack.device(id));
+            if let Some(device) = selected.filter(|d| d.kind == DeviceKind::AudioTrack) {
+                let input = device.params.get(1).copied().unwrap_or(0.0) as usize;
+                let id = device.id;
+                match self.test_input.take().map(Ok).unwrap_or_else(record::open_input) {
+                    Ok(capture) => {
+                        self.take = Some((record::Take::new(id, capture, input), position));
+                    }
+                    Err(err) => {
+                        self.take_blocked = true;
+                        crate::widgets::error_box("Can't record audio", &err);
+                    }
+                }
+            }
+        }
+        if !playing {
+            self.take_blocked = false;
+        }
+        self.seq_ui.recording = self.take.as_ref().map(|(take, _)| {
+            let beats = take.seconds() * tempo / 60.0;
+            (take.device, (position - beats).max(0.0))
+        });
+    }
+
+    fn finish_take(&mut self, end: Option<f64>) {
+        let Some((take, _)) = self.take.take() else { return };
+        let device = take.device;
+        match take.finish(&self.record_dir, self.transport.tempo_bpm, end) {
+            Ok(Some(done)) => {
+                if let Some(track) = self.song.track_mut(device) {
+                    track.clips.push(Clip {
+                        start: done.start,
+                        length: done.length,
+                        notes: Vec::new(),
+                        audio: Some(done.file),
+                    });
+                    self.push_song();
+                }
+            }
+            Ok(None) => crate::widgets::error_box(
+                "Nothing recorded",
+                "No sound arrived from the input. Check the system's default input device.",
+            ),
+            Err(err) => crate::widgets::error_box("Recording failed", &err),
+        }
+    }
+
+    /// Record from `capture` into `dir` instead of the sound card (tests).
+    pub fn set_record_source(&mut self, capture: record::Capture, dir: PathBuf) {
+        self.test_input = Some(capture);
+        self.record_dir = dir;
     }
 
     fn lane_keys(&self) -> Vec<(DeviceId, usize)> {
@@ -895,6 +997,7 @@ impl PengoApp {
                             velocity,
                         })
                         .collect(),
+                    audio: None,
                 });
                 changed = true;
             }
@@ -998,6 +1101,7 @@ impl eframe::App for PengoApp {
         if self.song.sync_tracks(&self.rack) {
             self.push_song();
         }
+        self.record_audio();
         if self.prev_playing && !self.transport.playing {
             self.flush_recording();
             let automated = self.automated.clone();
@@ -1190,7 +1294,7 @@ impl PengoApp {
         let playable = self
             .rack
             .device(device)
-            .is_some_and(|d| crate::devices::playable(d.kind));
+            .is_some_and(|d| crate::devices::playable(d.kind) && d.kind != DeviceKind::AudioTrack);
         if !playable {
             return;
         }

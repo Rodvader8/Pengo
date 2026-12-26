@@ -369,6 +369,32 @@ Deleting a Combinator leaves its members in the rack. A device can be in one
 Combinator at a time, and Combinators don't go inside each other. Buttons and
 menus can't be assigned to a rotary, only knobs you can automate.
 
+### Audio Track (instrument)
+Records your microphone, guitar or synth, and plays the takes back. Its output
+goes to the mixer like any instrument's, so effects, sends and stems all work.
+
+1. Create an **Audio Track** and click it (or its sequencer track).
+2. Pick what it records with the orange button: **INPUT 1**, **INPUT 2** or
+   **STEREO 1+2**. A single microphone on your interface's first socket is
+   INPUT 1. Pengo records from the system's default input device, so choose that
+   in your system's sound settings.
+3. Turn on **⏺**, press Space, perform, press Space again. The take lands on the
+   track as a clip with its waveform.
+
+Clips move, copy, delete and shorten like other clips. Takes are saved as WAV
+files in `Music/Pengo Recordings` in your home folder, and are never overwritten
+or deleted by Pengo. Projects store their paths, so keep them where they are.
+
+Good to know:
+- You don't hear the input through Pengo while recording. Use your interface's
+  direct monitoring.
+- A take ends when the loop comes round. Switch **LOOP** off, or widen it, for
+  a longer one.
+- Recorded audio keeps its own speed if you change the tempo.
+- Takes aren't shifted to make up for your sound card's delay, so they may sit a
+  few milliseconds late.
+- Only the selected Audio Track records.
+
 ### Hardware Interface (fixed)
 
 Top of the rack. Front: a label, a stereo LED meter showing the final post-master-fader output level (the same figure as the Main Mixer's own master meters, visible here without switching views), and the Pengo logo, which glows orange once the rack has at least one device (off on an empty rack). Rear: the 8 stereo input pairs that feed the Main Mixer, a stereo **RETURN** input and the stereo **SEND** output (see §7). This is where every chain must terminate to be heard.
@@ -466,7 +492,7 @@ Set the effect fully wet, because the dry signal is already in the mix. Sends ar
 
 - **Ctrl+S** save, **Ctrl+Shift+S** save-as, **Ctrl+O** open, **Ctrl+N** new - or the Rack's **FILE** menu, same actions. The window title shows the project name
 - A `.orsn` project stores *everything*: devices + all knob values, cables, clips/notes/velocities, tempo, time signature, snap, loop, click, mixer state, plugin choices
-- **Samples and plugins are stored as file paths**, not audio - keep your library folders in place. If a file is missing on load, that slot is silent; a failed *save* or *open* pops an error dialog
+- **Recorded takes, samples and plugins are stored as file paths**, not audio - keep your library folders in place. If a file is missing on load, that slot is silent; a failed *save* or *open* pops an error dialog
 - Projects are forward-compatible: older files load into newer app versions (new device parameters get defaults)
 
 ### Undo/redo
@@ -649,7 +675,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Players can't be chained into one another · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored.
+Audio recording has no input monitoring, punch-in, loop takes or latency compensation, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Players can't be chained into one another · pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored.
 
 ---
 
