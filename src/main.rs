@@ -1,37 +1,5 @@
-mod app;
-mod devices;
-mod editor;
-mod engine;
-mod export;
-mod graph;
-mod midi_export;
-mod midi_import;
-mod midi_input;
-mod mixer_ui;
-mod plugin_host;
-mod project;
-mod rack_ui;
-mod sample;
-mod seq_ui;
-mod song;
-mod theme;
-mod transport;
-mod undo;
-mod widgets;
+use pengo::{app, load_logo, theme};
 
-/// The Pengo logo, optimised to 500x500 webp - the app's one embedded
-/// raster asset (everything else in the UI is painted procedurally; see
-/// the Artwork policy in CLAUDE.md).
-const LOGO_BYTES: &[u8] = include_bytes!("../assets/pengo-logo.webp");
-
-/// Decodes the embedded logo to RGBA8. Cheap enough to call more than
-/// once (a few hundred KB, decoded on the UI thread at startup/first
-/// frame - never on the audio thread).
-pub fn load_logo() -> image::RgbaImage {
-    image::load_from_memory(LOGO_BYTES)
-        .expect("embedded logo should decode")
-        .to_rgba8()
-}
 
 /// Orbitron SemiBold (weight 600, instanced from the variable font; SIL
 /// OFL 1.1 - see assets/OFL-Orbitron.txt) - used only for the maker's-mark
