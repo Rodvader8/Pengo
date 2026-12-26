@@ -210,8 +210,7 @@ fn screen(path: Option<&Path>, marks: &[f32], cache: &mut SampleCache, live: &Me
 /// Draws the slice markers over a waveform already painted in `rect`, and in
 /// manual mode handles click (add), drag (move) and right-click (remove).
 /// Fills `marks` with the positions, 0..1. Returns true if they were edited.
-// `set` writes to `block` by index, so the marker loop indexes too.
-#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn slice_editor(
     ui: &mut Ui,
     rect: egui::Rect,
@@ -328,10 +327,9 @@ fn seed_manual_slices(
     };
     let detected = detect_slices(data, sensitivity);
     let total = data.frames().max(1);
-    for i in 1..=MAX_SLICES {
-        let frac = detected.get(i - 1).map_or(-1.0, |&frame| frame as f32 / total as f32);
-        block[i] = frac;
-        changes.push((base + i, frac));
+    for (i, slot) in block.iter_mut().enumerate().skip(1) {
+        *slot = detected.get(i - 1).map_or(-1.0, |&frame| frame as f32 / total as f32);
+        changes.push((base + i, *slot));
     }
 }
 
