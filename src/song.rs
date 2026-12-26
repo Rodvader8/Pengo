@@ -18,7 +18,7 @@ pub struct Note {
 pub const BEND_CC: u8 = 128;
 
 /// A recorded pitch bend or controller move.
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize, Debug)]
 pub struct ControlPoint {
     /// Beats from clip start.
     pub start: f64,

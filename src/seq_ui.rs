@@ -203,6 +203,10 @@ pub struct SeqUi {
     drag_clip: Option<(DeviceId, usize, ClipDrag)>,
     /// Loop-region edit in progress on the ruler, see `LoopDrag`.
     drag_loop: Option<LoopDrag>,
+    /// Controller shown under the piano roll; `None` is velocity.
+    lane_cc: Option<u8>,
+    /// Beat the pen was last at, while drawing controller moves.
+    draw_from: Option<f64>,
     /// (lane, point) being dragged.
     drag_point: Option<(usize, usize)>,
     pending_note: Option<(u8, usize)>,
@@ -230,6 +234,8 @@ impl Default for SeqUi {
             last_open: None,
             drag_clip: None,
             drag_loop: None,
+            lane_cc: None,
+            draw_from: None,
             drag_point: None,
             pending_note: None,
             drag_note: None,
@@ -1087,6 +1093,25 @@ impl SeqUi {
                     .fixed_decimals(2),
             )
             .on_hover_text("Vertical zoom (Ctrl+Shift+scroll over the grid)");
+            ui.add_space(8.0);
+            ui.label(RichText::new("LANE").size(9.0).color(theme::TEXT_DIM));
+            // Bend and mod wheel are always offered, so they can be drawn
+            // from scratch; anything else shows once it has been recorded.
+            let mut ccs = vec![crate::song::BEND_CC, 1];
+            ccs.extend(clip.controls.iter().map(|p| p.cc));
+            ccs.extend(self.lane_cc);
+            ccs[2..].sort_unstable();
+            let mut seen = std::collections::HashSet::new();
+            ccs.retain(|cc| seen.insert(*cc));
+            egui::ComboBox::from_id_salt("piano_roll_lane")
+                .selected_text(lane_name(self.lane_cc))
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.lane_cc, None, lane_name(None));
+                    for cc in ccs {
+                        ui.selectable_value(&mut self.lane_cc, Some(cc), lane_name(Some(cc)));
+                    }
+                });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("CLOSE").clicked() {
                     self.open_clip = None;
@@ -1572,11 +1597,55 @@ impl SeqUi {
                 painter.text(
                     Pos2::new(rect.left() + 4.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
-                    "VEL",
+                    match self.lane_cc {
+                        None => "VEL".to_string(),
+                        Some(crate::song::BEND_CC) => "BEND".to_string(),
+                        Some(cc) => format!("CC{cc}"),
+                    },
                     egui::FontId::proportional(8.0),
                     theme::TEXT_DIM,
                 );
                 let grid_left = rect.left() + GUTTER_W;
+
+                if let Some(cc) = self.lane_cc {
+                    // Bend rests in the middle, a controller at the bottom.
+                    let bend = cc == crate::song::BEND_CC;
+                    let low = if bend { -1.0 } else { 0.0 };
+                    let y_of = |v: f32| rect.bottom() - 2.0 - (v - low) / (1.0 - low) * (rect.height() - 4.0);
+                    painter.hline(grid_left..=rect.right(), y_of(0.0), Stroke::new(1.0, Color32::from_white_alpha(30)));
+                    let mut points: Vec<_> = clip.controls.iter().filter(|p| p.cc == cc).collect();
+                    points.sort_by(|a, b| a.start.total_cmp(&b.start));
+                    let end = grid_left + clip.length as f32 * px_per_beat;
+                    for (i, p) in points.iter().enumerate() {
+                        // Each value holds until the next one.
+                        let x = grid_left + p.start as f32 * px_per_beat;
+                        let next = points.get(i + 1).map_or(end, |n| grid_left + n.start as f32 * px_per_beat);
+                        let y = y_of(p.value);
+                        painter.hline(x..=next.max(x + 1.0), y, Stroke::new(1.5, theme::ACCENT));
+                        painter.vline(x, y.min(y_of(0.0))..=y.max(y_of(0.0)), Stroke::new(1.0, theme::ACCENT.linear_multiply(0.4)));
+                    }
+
+                    // Drag to draw, right-drag to erase.
+                    let erase = ui.input(|i| i.pointer.secondary_down());
+                    if response.is_pointer_button_down_on()
+                        && let Some(pos) = response.interact_pointer_pos()
+                    {
+                        let beat = (((pos.x - grid_left) / px_per_beat) as f64).clamp(0.0, clip.length);
+                        let t = (1.0 - (pos.y - rect.top() - 2.0) / (rect.height() - 4.0)).clamp(0.0, 1.0);
+                        let mut value = low + t * (1.0 - low);
+                        // The wheel springs back; make its rest easy to hit.
+                        if bend && value.abs() < 0.08 {
+                            value = 0.0;
+                        }
+                        let from = self.draw_from.unwrap_or(beat);
+                        let value = (!erase).then_some(value);
+                        draw_control(&mut clip.controls, cc, (from, beat), value, div / 4.0, clip.length);
+                        self.draw_from = Some(beat);
+                    } else if self.draw_from.take().is_some() {
+                        changed = true;
+                    }
+                    return;
+                }
 
                 for note in &clip.notes {
                     let x = grid_left + note.start as f32 * px_per_beat;
@@ -1622,6 +1691,37 @@ impl SeqUi {
     }
 }
 
+fn lane_name(cc: Option<u8>) -> String {
+    match cc {
+        None => "Velocity".into(),
+        Some(crate::song::BEND_CC) => "Pitch bend".into(),
+        Some(1) => "Mod wheel".into(),
+        Some(cc) => format!("CC {cc}"),
+    }
+}
+
+/// Redraws one controller between two beats, on a grid of `step`: what was
+/// there goes, and `value` (none when erasing) is written from the earlier
+/// cell to the later one.
+fn draw_control(
+    controls: &mut Vec<crate::song::ControlPoint>,
+    cc: u8,
+    (a, b): (f64, f64),
+    value: Option<f32>,
+    step: f64,
+    length: f64,
+) {
+    // The last cell that starts inside the clip.
+    let last = ((length / step).ceil() - 1.0).max(0.0);
+    let cell = |beat: f64| (beat / step).floor().clamp(0.0, last);
+    let (first, end) = (cell(a.min(b)), cell(a.max(b)));
+    let (from, to) = (first * step, (end + 1.0) * step);
+    controls.retain(|p| p.cc != cc || p.start < from || p.start >= to);
+    let Some(value) = value else { return };
+    // A flat stroke needs just the one point.
+    controls.push(crate::song::ControlPoint { start: from, cc, value });
+}
+
 /// The waveform of a recorded clip, one vertical line per visible pixel.
 fn draw_wave(painter: &egui::Painter, clip: Rect, data: &SampleData, seconds_per_px: f64) {
     let visible = clip.intersect(painter.clip_rect());
@@ -1653,6 +1753,20 @@ fn draw_wave(painter: &egui::Painter, clip: Rect, data: &SampleData, seconds_per
 mod tests {
     use super::*;
     use crate::song::Track;
+
+    #[test]
+    fn drawing_replaces_only_that_controller_across_the_stroke() {
+        use crate::song::ControlPoint;
+        let point = |start, cc, value| ControlPoint { start, cc, value };
+        let mut controls = vec![point(0.0, 1, 0.1), point(0.5, 1, 0.2), point(0.5, 74, 0.3), point(2.0, 1, 0.4)];
+        draw_control(&mut controls, 1, (0.9, 0.3), Some(0.8), 0.25, 4.0);
+        let cc1: Vec<_> = controls.iter().filter(|p| p.cc == 1).map(|p| (p.start, p.value)).collect();
+        assert_eq!(cc1, vec![(0.0, 0.1), (2.0, 0.4), (0.25, 0.8)]);
+        assert!(controls.iter().any(|p| p.cc == 74));
+
+        draw_control(&mut controls, 1, (0.0, 4.0), None, 0.25, 4.0);
+        assert_eq!(controls.len(), 1);
+    }
 
     #[test]
     fn resize_edge_left_trims_start_and_clamps_to_min_len() {

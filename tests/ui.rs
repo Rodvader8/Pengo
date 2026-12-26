@@ -5,7 +5,13 @@ use egui_kittest::{Harness, kittest::Queryable};
 use pengo::app::PengoApp;
 
 fn app() -> Harness<'static, PengoApp> {
+    app_stepping(0.25)
+}
+
+/// `step_dt` is the time each frame takes: a double-click needs it short.
+fn app_stepping(step_dt: f32) -> Harness<'static, PengoApp> {
     Harness::builder()
+        .with_step_dt(step_dt)
         .with_size(egui::vec2(1600.0, 1000.0))
         .with_max_steps(8)
         .wgpu()
@@ -281,4 +287,67 @@ fn audio_is_recorded_onto_an_audio_track() {
     assert!(clip.start >= 0.0 && clip.notes.is_empty());
     assert_eq!(hound::WavReader::open(&file).unwrap().duration(), 8000);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn controller_moves_can_be_drawn_and_erased() {
+    let mut harness = app_stepping(0.02);
+    harness.run_steps(3);
+    create(&mut harness, "Poly Synth");
+    // Double-click bar 1 of the track: a new clip, opened.
+    let bar = egui::pos2(180.0, 350.0);
+    harness.hover_at(bar);
+    // Long enough that the menu clicks don't count towards this one.
+    for _ in 0..30 {
+        harness.step();
+    }
+    for pressed in [true, false, true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: bar,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        harness.step();
+    }
+    harness.run_steps(3);
+    assert_eq!(harness.state().song().tracks[0].clips.len(), 1);
+    shot(&mut harness, "lane_velocity");
+
+    harness.get_by_value("Velocity").click();
+    harness.run_steps(3);
+    harness.get_by_label("Pitch bend").click();
+    harness.run_steps(3);
+
+    let drag = |h: &mut Harness<'static, PengoApp>, button, from: egui::Pos2, to: egui::Pos2| {
+        let press = |h: &mut Harness<'static, PengoApp>, pos, pressed| {
+            h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+            h.step();
+        };
+        h.hover_at(from);
+        h.step();
+        press(h, from, true);
+        for i in 1..=8 {
+            h.hover_at(from.lerp(to, i as f32 / 8.0));
+            h.step();
+        }
+        press(h, to, false);
+        h.run_steps(3);
+    };
+    let moves = |h: &Harness<'static, PengoApp>| h.state().song().tracks[0].clips[0].controls.clone();
+
+    // A downward sweep across the first two beats.
+    let (from, to) = (egui::pos2(53.0, 890.0), egui::pos2(211.0, 929.0));
+    drag(&mut harness, egui::PointerButton::Primary, from, to);
+    shot(&mut harness, "lane_bend");
+    let drawn = moves(&harness);
+    assert_eq!(drawn.len(), 8, "{drawn:?}");
+    assert!(drawn.iter().all(|p| p.cc == pengo::song::BEND_CC), "{drawn:?}");
+    assert!(drawn[0].value > 0.5 && drawn[7].value < -0.5, "{drawn:?}");
+
+    // Right-drag over the first beat takes those away.
+    let (from, to) = (egui::pos2(53.0, 910.0), egui::pos2(130.0, 910.0));
+    drag(&mut harness, egui::PointerButton::Secondary, from, to);
+    let left = moves(&harness);
+    assert_eq!(left.len(), 4, "{left:?}");
 }

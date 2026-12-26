@@ -78,7 +78,7 @@ Performance controls from the keyboard also work live:
 - **Mod wheel (CC1)** - adds vibrato on the Poly Synth (up to ±50 cents, at the LFO's RATE) on top of whatever the panel's LFO>PIT knob is doing; forwarded raw to VST3 plugins
 - **Sustain pedal (CC64)** - held for every instrument uniformly: releases are deferred until the pedal lifts, and re-striking a held key restarts it, like a real piano. Recorded takes capture the pedal-extended note lengths (matching how MIDI *import* bakes CC64)
 
-**Recording bend and wheel moves**: with record armed, pitch bend, the mod wheel and other controllers are saved in the clip alongside the notes, and play back (and export to WAV) with them. A clip returns the bend and controllers it moved to zero when it ends, and Stop does the same. MIDI export writes them too.
+**Recording bend and wheel moves**: with record armed, pitch bend, the mod wheel and other controllers are saved in the clip alongside the notes, and play back (and export to WAV) with them. A clip returns the bend and controllers it moved to zero when it ends, and Stop does the same. MIDI export writes them too, and you can draw over them in the piano roll (the LANE menu).
 - **Any other CC** - forwarded to VST3 plugins as-is (so plugin-side MIDI-learn works); native devices ignore them
 
 Live bend/mod-wheel positions are performance state, not saved settings - they aren't recorded or stored in projects (they can't be written into automation lanes).
@@ -440,6 +440,7 @@ Shrinking a clip hides (not destroys) notes past the new end - re-grow it and th
 - **GRID**: 1/4 → 1/64, each with a triplet (T) variant. Strong lines always mark true beats/bars, even on triplet grids. Changing grid never moves existing notes. It's a per-track setting (saved with the project) and mirrors the transport's **SNAP** for the same track - change either, both update
 - **Zoom**: Ctrl+scroll (horizontal), Ctrl+Shift+scroll (vertical), or the ZOOM H/V fields
 - **Velocity lane** (bottom, scroll-synced): bars show each note's velocity; click/drag to shape. Notes brighten with velocity
+- **LANE menu** (toolbar): swaps the velocity lane for pitch bend, the mod wheel or any controller the clip has recorded. Drag to draw on a fine grid (a quarter of GRID), right-drag to erase. Each value holds until the next one, and the clip returns it to zero at its end; bend snaps to the middle when you're close
 
 ### Selecting groups of notes
 
@@ -679,7 +680,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-Audio recording has no input monitoring, punch-in, loop takes or latency compensation, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Players can't be chained into one another · recorded pitch bend and controller moves can't be edited.
+Audio recording has no input monitoring, punch-in, loop takes or latency compensation, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Players can't be chained into one another.
 
 ---
 
