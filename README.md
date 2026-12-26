@@ -35,7 +35,7 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 - **Patches and drumsets** - save any device's settings as a `.orpt` patch; drum devices also save sounds-only `.orkit` drumsets that swap kits without touching the pattern
 - **Preset browser** - every device kind has its own `presets/<device>/` folder with a searchable, category-grouped in-app browser, ready to use even before you've populated it
 - **VST3 hosting** - run third-party VST3 instruments as rack devices, playable from the piano roll; open each plugin's own GUI in a floating window (knob moves there sync back for saving) or use the auto-generated parameter panel; the plugin's full internal state (loaded preset and all) persists in projects and patches
-- **Console mixer** - 8 channel strips with faders, pan, a post-fader send, mute/solo and live LED metering, plus a master section with the effect return
+- **Console mixer** - 8 channel strips with faders, pan, insert effects, a post-fader send, mute/solo and live LED metering, plus a master section with the effect return
 - **Any time signature** - 3/4, 5/4, 6/8, 7/8... the metronome, bar grid and clip snapping all follow
 - **Undo/redo** (Ctrl+Z / Ctrl+Shift+Z) for every rack, sequencer and mixer edit
 - **Hardware MIDI input** - auto-connects to your MIDI keyboard: real velocity, pitch bend (±2 semitones), mod-wheel vibrato, and sustain pedal all work live and record into clips; other CCs forward to VST3 plugins. Switch ports from the rack toolbar; each track can listen to its own MIDI channel

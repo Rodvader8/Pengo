@@ -186,6 +186,15 @@ pub fn preset_slug(kind: DeviceKind) -> &'static str {
 /// Where one Player takes notes from another's NOTES OUT.
 static NOTES_IN: [PortSpec; 1] = [PortSpec { name: "NOTES IN", kind: PortKind::Cv }];
 
+/// The effects a mixer channel can take as an insert.
+pub const INSERT_KINDS: [DeviceKind; 5] = [
+    DeviceKind::Compressor,
+    DeviceKind::Eq2,
+    DeviceKind::Delay,
+    DeviceKind::Reverb,
+    DeviceKind::GainTool,
+];
+
 /// Players that hand whole notes (not CV/Gate) to an instrument.
 pub fn sends_notes(kind: DeviceKind) -> bool {
     matches!(kind, DeviceKind::ScalesChords | DeviceKind::NoteEcho)

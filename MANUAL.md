@@ -483,6 +483,11 @@ Eight strips + Master (F5):
 
 Gain staging: aim for channel meters living in the green with amber peaks; if the master hits red, pull the master or the loudest channels down. The engine hard-clips at 0 dBFS.
 
+### Insert effects
+Each strip with something plugged into it has an **FX** button. Pick **Add** and the effect (Compressor, 4-Band EQ, Digital Delay, Reverb or Gain Tool) is created and cabled between the source and that channel. Add more and they run in the order you added them; **Remove** takes the last one out and plugs things back as they were. The button shows how many are in.
+
+An insert is a normal rack device, so you set it up on its faceplate, and you can see and change its cables on the back.
+
 ### Send and return
 
 Share one effect between several channels, such as a single reverb for the whole mix:

@@ -1211,6 +1211,19 @@ impl PengoApp {
                 let engine = self.transport.engine_mut();
                 let touched = self.mixer.ui(&self.rack, engine, ui);
                 self.handle_touched(touched);
+                if let Some((channel, kind)) = self.mixer.insert_request.take() {
+                    match kind {
+                        Some(kind) => drop(self.rack.add_insert(channel, kind)),
+                        None => drop(self.rack.remove_insert(channel)),
+                    }
+                    if let Some(sr) = self.transport.engine_mut().map(|e| e.sample_rate) {
+                        let graph = self.rack.compile(sr, &mut self.sample_cache);
+                        if let Some(engine) = self.transport.engine_mut() {
+                            engine.push_graph(graph);
+                            self.sync_plugin_instances();
+                        }
+                    }
+                }
             }
             Area::Rack => {
                 let engine = self.transport.engine_mut();

@@ -371,6 +371,73 @@ impl Rack {
         Some(devices::inputs(self.device(to.device)?.kind).get(to.port)?.name)
     }
 
+    /// What feeds the left and right inputs of a stereo pair on a device.
+    fn feeders(&self, device: DeviceId, first_port: usize) -> [Option<OutPort>; 2] {
+        [first_port, first_port + 1].map(|port| {
+            self.connections.iter().find(|c| c.to == InPort { device, port }).map(|c| c.from)
+        })
+    }
+
+    /// The insert effects in front of a mixer channel, in signal order, and
+    /// whatever plays into the first of them.
+    pub fn channel_chain(&self, channel: usize) -> (Vec<DeviceId>, Option<DeviceId>) {
+        let mut inserts = Vec::new();
+        let mut feeders = self.feeders(HARDWARE_ID, channel * 2);
+        loop {
+            let [left, right] = feeders.map(|f| f.map(|f| f.device));
+            let Some(source) = left.or(right) else {
+                return (inserts, None);
+            };
+            let is_insert = self.device(source).is_some_and(|d| devices::INSERT_KINDS.contains(&d.kind))
+                && right.is_none_or(|r| r == source);
+            let upstream = self.feeders(source, 0);
+            // An effect with nothing in front of it is the source itself.
+            if !is_insert || upstream == [None, None] {
+                inserts.reverse();
+                return (inserts, Some(source));
+            }
+            inserts.push(source);
+            feeders = upstream;
+        }
+    }
+
+    /// Put a new effect between a mixer channel and what plays into it, after
+    /// any inserts already there. None if the channel has nothing plugged in.
+    pub fn add_insert(&mut self, channel: usize, kind: DeviceKind) -> Option<DeviceId> {
+        let sources = self.feeders(HARDWARE_ID, channel * 2);
+        if !devices::INSERT_KINDS.contains(&kind) || sources == [None, None] {
+            return None;
+        }
+        let id = self.add_device(kind);
+        // Drop the cabling a newly created effect gets by itself.
+        self.connections.retain(|c| c.from.device != id);
+        for (side, source) in sources.into_iter().enumerate() {
+            if let Some(from) = source {
+                self.connect(from, InPort { device: id, port: side });
+            }
+        }
+        for side in 0..2 {
+            let to = InPort { device: HARDWARE_ID, port: channel * 2 + side };
+            self.connect(OutPort { device: id, port: side }, to);
+        }
+        Some(id)
+    }
+
+    /// Take a channel's last insert out, plugging what fed it back in.
+    pub fn remove_insert(&mut self, channel: usize) -> bool {
+        let Some(&last) = self.channel_chain(channel).0.last() else {
+            return false;
+        };
+        let sources = self.feeders(last, 0);
+        self.remove_device(last);
+        for (side, source) in sources.into_iter().enumerate() {
+            if let Some(from) = source {
+                self.connect(from, InPort { device: HARDWARE_ID, port: channel * 2 + side });
+            }
+        }
+        true
+    }
+
     pub fn connect(&mut self, from: OutPort, to: InPort) -> bool {
         let (Some(out_kind), Some(in_kind)) = (self.port_kind_out(from), self.port_kind_in(to))
         else {
@@ -1091,6 +1158,29 @@ mod tests {
         let matrix = rack.add_device(DeviceKind::Matrix);
         let echo = rack.add_device(DeviceKind::NoteEcho);
         assert!(!rack.connect(OutPort { device: matrix, port: 0 }, InPort { device: echo, port: 0 }));
+    }
+
+    #[test]
+    fn inserts_go_in_and_come_out_leaving_the_cabling_as_it_was() {
+        let mut rack = Rack::new();
+        let synth = rack.add_device(DeviceKind::Synth);
+        let before = rack.connections.clone();
+        let eq = rack.add_insert(0, DeviceKind::Eq2).unwrap();
+        let delay = rack.add_insert(0, DeviceKind::Delay).unwrap();
+        assert_eq!(rack.channel_chain(0), (vec![eq, delay], Some(synth)));
+        // Nothing else moved onto another channel.
+        assert_eq!(rack.channel_chain(1), (vec![], None));
+        assert!(rack.add_insert(1, DeviceKind::Delay).is_none());
+        let mut cache = SampleCache::default();
+        let mut graph = rack.compile(44100.0, &mut cache);
+        let node = graph.nodes.iter_mut().find(|n| n.id == synth).unwrap();
+        node.dsp.note_on(60, 1.0);
+        assert!(render(&mut graph, 2048), "the synth should be heard through both");
+
+        assert!(rack.remove_insert(0) && rack.remove_insert(0) && !rack.remove_insert(0));
+        assert!(rack.device(eq).is_none() && rack.device(delay).is_none());
+        assert_eq!(rack.connections.len(), before.len());
+        assert!(before.iter().all(|c| rack.connections.contains(c)));
     }
 
     #[test]

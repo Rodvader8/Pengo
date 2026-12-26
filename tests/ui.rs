@@ -290,6 +290,29 @@ fn audio_is_recorded_onto_an_audio_track() {
 }
 
 #[test]
+fn a_mixer_channel_takes_and_loses_an_insert() {
+    let mut harness = app_stepping(0.02);
+    create(&mut harness, "Poly Synth");
+    harness.key_press(egui::Key::F5);
+    harness.run_steps(30);
+    for (strip, item) in [("FX 1", "Add Reverb"), ("FX 1 (1)", "Add Digital Delay")] {
+        harness.get_by_label(strip).click();
+        harness.run_steps(30);
+        harness.get_by_label(item).click();
+        harness.run_steps(30);
+    }
+    shot(&mut harness, "mixer_inserts");
+    harness.get_by_label("FX 1 (2)").click();
+    harness.run_steps(30);
+    harness.get_by_label("Remove Digital Delay").click();
+    harness.run_steps(30);
+    harness.get_by_label("FX 1 (1)");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run_steps(30);
+    harness.get_by_label("FX 1 (2)");
+}
+
+#[test]
 fn controller_moves_can_be_drawn_and_erased() {
     let mut harness = app_stepping(0.02);
     harness.run_steps(3);

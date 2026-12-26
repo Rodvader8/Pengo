@@ -1,6 +1,6 @@
 use crate::devices;
 use crate::engine::{Command, EngineHandle};
-use crate::graph::{HARDWARE_ID, InPort, MIXER_CHANNELS, Rack};
+use crate::graph::{HARDWARE_ID, MIXER_CHANNELS, Rack};
 use crate::song::{Touched, mixer_param};
 use crate::theme;
 use crate::widgets;
@@ -15,7 +15,7 @@ use egui::{Color32, RichText, Ui, vec2};
 const FADER_H: f32 = 150.0;
 /// Tall enough to cover every strip's contents; used to size the groove
 /// divider between strips (see widgets::divider_v).
-const STRIP_H: f32 = 295.0;
+const STRIP_H: f32 = 315.0;
 
 /// Turn the command a strip just issued into an automation touch.
 fn mixer_touch(
@@ -53,6 +53,9 @@ pub struct MixerState {
     pub master: f32,
     pub sends: [f32; MIXER_CHANNELS],
     pub return_level: f32,
+    /// An insert asked for on a strip: (channel, effect), or None to remove
+    /// the last one. The app applies it, as only it can change the rack.
+    pub insert_request: Option<(usize, Option<devices::DeviceKind>)>,
     /// UI meter values with fall ballistics.
     meters: [f32; MIXER_CHANNELS],
     master_meters: [f32; 2],
@@ -68,6 +71,7 @@ impl Default for MixerState {
             master: 0.8,
             sends: [0.0; MIXER_CHANNELS],
             return_level: 0.8,
+            insert_request: None,
             meters: [0.0; MIXER_CHANNELS],
             master_meters: [0.0; 2],
         }
@@ -169,12 +173,8 @@ impl MixerState {
     /// in the Rack - the fastest way to find "which fader is my synth" at
     /// a glance across 8+ identical-looking strips.
     fn source(rack: &Rack, channel: usize) -> Option<(String, devices::DeviceKind)> {
-        let to = InPort {
-            device: HARDWARE_ID,
-            port: channel * 2,
-        };
-        let conn = rack.connections.iter().find(|c| c.to == to)?;
-        let device = rack.device(conn.from.device)?;
+        // Inserts are listed on their own, so look past them.
+        let device = rack.device(rack.channel_chain(channel).1?)?;
         Some((
             match &device.custom_name {
                 Some(_) => device.display_name().to_string(),
@@ -215,6 +215,7 @@ impl MixerState {
                             .size(9.0)
                             .color(if connected { theme::TEXT } else { theme::TEXT_DIM }),
                     );
+                    ui.add_enabled_ui(connected, |ui| self.insert_menu(c, rack, ui));
                     ui.add_space(2.0);
 
                     if widgets::knob_small(ui, &mut self.pans[c], -1.0..=1.0, 0.0, "PAN")
@@ -300,6 +301,37 @@ impl MixerState {
                 });
             });
         ui.add_space(2.0);
+    }
+
+    /// The FX button on a strip: what is inserted, and adding or removing.
+    fn insert_menu(&mut self, c: usize, rack: &Rack, ui: &mut Ui) {
+        let inserts: Vec<&str> = rack
+            .channel_chain(c)
+            .0
+            .iter()
+            .filter_map(|&id| Some(rack.device(id)?.display_name()))
+            .collect();
+        let label = match inserts.len() {
+            0 => format!("FX {}", c + 1),
+            n => format!("FX {} ({n})", c + 1),
+        };
+        let color = if inserts.is_empty() { theme::TEXT_DIM } else { theme::ACCENT };
+        ui.menu_button(RichText::new(label).size(10.0).color(color), |ui| {
+            for kind in devices::INSERT_KINDS {
+                if ui.button(format!("Add {}", devices::name(kind))).clicked() {
+                    self.insert_request = Some((c, Some(kind)));
+                    ui.close();
+                }
+            }
+            if let Some(last) = inserts.last() {
+                ui.separator();
+                ui.label(RichText::new(inserts.join(" > ")).size(10.0).color(theme::TEXT_DIM));
+                if ui.button(format!("Remove {last}")).clicked() {
+                    self.insert_request = Some((c, None));
+                    ui.close();
+                }
+            }
+        });
     }
 
     fn master_strip(&mut self, send: &mut Vec<Command>, ui: &mut Ui) {
