@@ -1,6 +1,7 @@
 use crate::devices;
 use crate::engine::{Command, EngineHandle};
 use crate::graph::{HARDWARE_ID, InPort, MIXER_CHANNELS, Rack};
+use crate::song::{Touched, mixer_param};
 use crate::theme;
 use crate::widgets;
 use egui::{Color32, RichText, Ui, vec2};
@@ -15,6 +16,34 @@ const FADER_H: f32 = 150.0;
 /// Tall enough to cover every strip's contents; used to size the groove
 /// divider between strips (see widgets::divider_v).
 const STRIP_H: f32 = 295.0;
+
+/// Turn the command a strip just issued into an automation touch.
+fn mixer_touch(
+    channel: usize,
+    before: &[f32],
+    after: &[f32],
+    command: Option<&Command>,
+    control: widgets::Touch,
+) -> Option<Touched> {
+    let Some(&Command::SetMixer { channel: sent, param, .. }) = command else {
+        return None;
+    };
+    if sent != channel {
+        return None;
+    }
+    let label = if channel == MIXER_CHANNELS {
+        format!("Master {}", control.label)
+    } else {
+        format!("CH {} {}", channel + 1, control.label)
+    };
+    Some(Touched {
+        device: HARDWARE_ID,
+        param: mixer_param(channel, param),
+        old: before[param],
+        value: after[param],
+        control: widgets::Touch { label, ..control },
+    })
+}
 
 pub struct MixerState {
     pub levels: [f32; MIXER_CHANNELS],
@@ -71,7 +100,7 @@ impl MixerState {
         });
     }
 
-    pub fn ui(&mut self, rack: &Rack, engine: Option<&mut EngineHandle>, ui: &mut Ui) {
+    pub fn ui(&mut self, rack: &Rack, engine: Option<&mut EngineHandle>, ui: &mut Ui) -> Vec<Touched> {
         // Meter ballistics: jump up, fall smoothly.
         if let Some(engine) = &engine {
             for c in 0..MIXER_CHANNELS {
@@ -83,6 +112,8 @@ impl MixerState {
             }
         }
         let mut send: Vec<Command> = Vec::new();
+        let mut touched = Vec::new();
+        widgets::take_touch(ui.ctx());
 
         egui::ScrollArea::horizontal()
             .auto_shrink([false, false])
@@ -90,10 +121,20 @@ impl MixerState {
                 ui.horizontal_top(|ui| {
                     ui.add_space(6.0);
                     for c in 0..MIXER_CHANNELS {
+                        let before = [self.levels[c], self.pans[c], 0.0, 0.0, self.sends[c]];
                         self.strip(c, rack, &mut send, ui);
+                        if let Some(control) = widgets::take_touch(ui.ctx()) {
+                            let after = [self.levels[c], self.pans[c], 0.0, 0.0, self.sends[c]];
+                            touched.extend(mixer_touch(c, &before, &after, send.last(), control));
+                        }
                         widgets::divider_v(ui, STRIP_H);
                     }
+                    let before = [self.master, self.return_level];
                     self.master_strip(&mut send, ui);
+                    if let Some(control) = widgets::take_touch(ui.ctx()) {
+                        let after = [self.master, self.return_level];
+                        touched.extend(mixer_touch(MIXER_CHANNELS, &before, &after, send.last(), control));
+                    }
                 });
             });
 
@@ -101,6 +142,25 @@ impl MixerState {
             for cmd in send {
                 engine.send(cmd);
             }
+        }
+        touched
+    }
+
+    /// The current value of a mixer control, by its automation number.
+    pub fn value_mut(&mut self, param: usize) -> Option<&mut f32> {
+        let (channel, control) = (param / 8, param % 8);
+        if channel == MIXER_CHANNELS {
+            return match control {
+                0 => Some(&mut self.master),
+                1 => Some(&mut self.return_level),
+                _ => None,
+            };
+        }
+        match control {
+            0 => self.levels.get_mut(channel),
+            1 => self.pans.get_mut(channel),
+            4 => self.sends.get_mut(channel),
+            _ => None,
         }
     }
 

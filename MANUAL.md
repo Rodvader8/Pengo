@@ -79,7 +79,7 @@ Performance controls from the keyboard also work live:
 - **Sustain pedal (CC64)** - held for every instrument uniformly: releases are deferred until the pedal lifts, and re-striking a held key restarts it, like a real piano. Recorded takes capture the pedal-extended note lengths (matching how MIDI *import* bakes CC64)
 - **Any other CC** - forwarded to VST3 plugins as-is (so plugin-side MIDI-learn works); native devices ignore them
 
-Live bend/mod-wheel positions are performance state, not saved settings - they aren't recorded or stored in projects (automation lanes are a future milestone).
+Live bend/mod-wheel positions are performance state, not saved settings - they aren't recorded or stored in projects (they can't be written into automation lanes).
 
 ---
 
@@ -406,6 +406,17 @@ Shrinking a clip hides (not destroys) notes past the new end - re-grow it and th
 
 ---
 
+### Automation lanes
+
+A lane moves one knob or fader for you while the song plays.
+
+- **Make one:** right-click any knob or fader and pick **Automate**. The lane appears under the tracks, starting at the control's current value.
+- **Record one:** arm Record, press Play and move the control. What you move is written into its lane (the lane is created if need be), replacing what was there for as long as you keep moving.
+- **Edit:** click in a lane to add a point, drag a point to move it, right-click it to remove it. Points snap to quarter beats and the value ramps in a straight line between them.
+- **Clear or delete:** right-click the lane's name. Removing a device removes its lanes.
+
+Lanes are saved with the project, follow Undo, and are applied to WAV exports. The on-screen knob stays where you left it while a lane is driving it, and the sound returns to the knob's setting when you press Stop. Buttons and menus can't be automated, and a device with several controls of the same name (the two RATE knobs on Pulsar, say) shows the same name on each lane.
+
 ## 7. The Main Mixer
 
 Eight strips + Master (F5):
@@ -480,7 +491,7 @@ Brings a `.mid` file's note data into the project - reuse a part you wrote elsew
 4. **Import** creates one new device + track per non-skipped row, each with a single clip (snapped to whole bars) holding that track's notes - nothing is created until you click this
 5. Note keys import exactly as written in the file - for slice-selector devices (Loop Slicer/Octo Slicer, Drum Sampler, Drum Machine) that means "key" lands on whatever slice/channel that key number happens to trigger, same as manually drawing those notes in the piano roll yourself
 
-**Sustain pedal (CC64) is baked into note lengths**: a note released while the pedal is down keeps its written velocity and rings until the pedal lifts - or until the same key is re-struck, exactly like a real piano - so an imported piano performance sounds held, not choppy. The result is plain notes, fully editable like everything else. Other controllers (mod wheel, pitch bend) and program changes are still ignored - Pengo has no automation lanes yet.
+**Sustain pedal (CC64) is baked into note lengths**: a note released while the pedal is down keeps its written velocity and rings until the pedal lifts - or until the same key is re-struck, exactly like a real piano - so an imported piano performance sounds held, not choppy. The result is plain notes, fully editable like everything else. Other controllers (mod wheel, pitch bend) and program changes are still ignored.
 
 Files with SMPTE timecode instead of a musical tempo grid aren't supported (there's no beat grid to import against); a multi-tempo file imports at its first tempo only, matching Pengo's own lack of tempo automation.
 
@@ -615,7 +626,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Players can't be chained into one another · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored (no automation lanes yet).
+No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Players can't be chained into one another · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored.
 
 ---
 

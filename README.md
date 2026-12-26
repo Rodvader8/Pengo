@@ -208,6 +208,8 @@ Opens below the arrange area:
 
 ---
 
+**Automation:** right-click any knob or fader and pick Automate to get a lane under the tracks, or arm Record and move the control while the song plays. Click a lane to add points, drag to move them, right-click to remove. See the [manual](MANUAL.md#automation-lanes).
+
 ## The Main Mixer
 
 Eight console strips (one per Hardware Interface stereo pair) plus the Master Section. Each strip's **SEND** knob feeds the Hardware Interface's SEND outputs after the fader, and **RETURN** on the Master Section brings the effect patched there back into the mix:

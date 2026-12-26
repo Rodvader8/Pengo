@@ -122,6 +122,7 @@ fn knob_exp(
     let default_norm = norm_exp(default, min, max);
     if widgets::knob_small(ui, &mut normalised, 0.0..=1.0, default_norm, label).changed() {
         params[idx] = denorm_exp(normalised, min, max);
+        widgets::retouch_range(ui.ctx(), min, max, true);
         changes.push((idx, params[idx]));
     }
 }

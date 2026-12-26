@@ -1,3 +1,5 @@
+use crate::graph::HARDWARE_ID;
+use crate::song::Touched;
 use crate::devices::{self, DeviceKind};
 use crate::export::{self, ExportSpec};
 use crate::midi_input::MidiAction;
@@ -60,6 +62,10 @@ pub struct PengoApp {
     song: Song,
     seq_ui: SeqUi,
     mixer: MixerState,
+    /// Controls that currently have an automation lane, and the last beat
+    /// written to each lane being recorded.
+    automated: Vec<(DeviceId, usize)>,
+    rec_lanes: HashMap<(DeviceId, usize), f64>,
     /// Live recording state: held keys -> start beat, finished notes,
     /// and the device the take belongs to.
     /// Keys held while recording: start beat and velocity.
@@ -124,6 +130,8 @@ impl PengoApp {
             song: Song::default(),
             seq_ui: SeqUi::default(),
             mixer: MixerState::default(),
+            automated: Vec::new(),
+            rec_lanes: HashMap::new(),
             rec_active: HashMap::new(),
             rec_done: Vec::new(),
             prev_playing: false,
@@ -745,6 +753,7 @@ impl PengoApp {
         };
         let graph = self.rack.compile(sr, &mut self.sample_cache);
         let song = self.song.compile();
+        self.automated = self.lane_keys();
         if let Some(engine) = self.transport.engine_mut() {
             engine.push_graph(graph);
             engine.push_song(song);
@@ -770,9 +779,82 @@ impl PengoApp {
     }
 
     fn push_song(&mut self) {
+        // A control whose lane just went away goes back to where its knob is.
+        let lanes = self.lane_keys();
+        let dropped: Vec<_> =
+            self.automated.iter().filter(|key| !lanes.contains(key)).copied().collect();
+        self.restore_controls(&dropped);
+        self.automated = lanes;
         let compiled = self.song.compile();
         if let Some(engine) = self.transport.engine_mut() {
             engine.push_song(compiled);
+        }
+    }
+
+    fn lane_keys(&self) -> Vec<(DeviceId, usize)> {
+        self.song.lanes.iter().map(|l| (l.device, l.param)).collect()
+    }
+
+    /// Send the engine the on-screen value of each control, undoing whatever
+    /// automation last set it to.
+    fn restore_controls(&mut self, keys: &[(DeviceId, usize)]) {
+        for &(device, param) in keys {
+            let command = if device == HARDWARE_ID {
+                self.mixer.value_mut(param).map(|v| engine::Command::SetMixer {
+                    channel: param / 8,
+                    param: param % 8,
+                    value: *v,
+                })
+            } else {
+                self.rack
+                    .device(device)
+                    .and_then(|d| d.params.get(param))
+                    .map(|&value| engine::Command::SetParam { device, param, value })
+            };
+            if let (Some(command), Some(engine)) = (command, self.transport.engine_mut()) {
+                engine.send(command);
+            }
+        }
+    }
+
+    /// Knobs and faders moved this frame: create a lane when asked, and write
+    /// the movement into one while recording.
+    fn handle_touched(&mut self, touched: Vec<Touched>) {
+        let recording = self.transport.playing && self.transport.record_armed;
+        let beat = self.transport.position_beats;
+        let mut changed = false;
+        for t in touched {
+            if t.control.add_lane {
+                let lane = self.song.lane_mut(&t);
+                if lane.points.is_empty() {
+                    lane.set_point(0.0, t.value);
+                }
+                self.show_sequencer = true;
+                changed = true;
+            } else if recording {
+                let key = (t.device, t.param);
+                let lane = self.song.lane_mut(&t);
+                let last = match self.rec_lanes.get(&key) {
+                    // Still the same drag, and the loop hasn't wrapped.
+                    Some(&last) if last <= beat => {
+                        lane.overwrite(last, beat, t.value);
+                        beat
+                    }
+                    // A new movement: anchor the old value, so the lane
+                    // jumps here instead of ramping from the last point.
+                    _ => {
+                        let old = lane.value_at(beat).unwrap_or(t.old);
+                        lane.set_point(beat, old);
+                        lane.overwrite(beat, beat + 0.001, t.value);
+                        beat + 0.001
+                    }
+                };
+                self.rec_lanes.insert(key, last);
+                changed = true;
+            }
+        }
+        if changed {
+            self.push_song();
         }
     }
 
@@ -904,6 +986,11 @@ impl eframe::App for PengoApp {
         }
         if self.prev_playing && !self.transport.playing {
             self.flush_recording();
+            let automated = self.automated.clone();
+            self.restore_controls(&automated);
+        }
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            self.rec_lanes.clear();
         }
         self.prev_playing = self.transport.playing;
 
@@ -971,7 +1058,8 @@ impl PengoApp {
         match area {
             Area::Mixer => {
                 let engine = self.transport.engine_mut();
-                self.mixer.ui(&self.rack, engine, ui);
+                let touched = self.mixer.ui(&self.rack, engine, ui);
+                self.handle_touched(touched);
             }
             Area::Rack => {
                 let engine = self.transport.engine_mut();
@@ -1010,6 +1098,7 @@ impl PengoApp {
                         }
                     }
                 }
+                self.handle_touched(out.touched);
             }
             Area::Sequencer => {
                 let changed = self.seq_ui.ui(

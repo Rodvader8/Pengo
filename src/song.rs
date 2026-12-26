@@ -1,5 +1,5 @@
 use crate::devices;
-use crate::graph::{DeviceId, Rack};
+use crate::graph::{DeviceId, HARDWARE_ID, Rack};
 
 // Song model (UI side) and its compiled form for the audio thread. Tracks
 // mirror the rack: every playable device gets one. The compiled song is a
@@ -56,9 +56,78 @@ pub fn default_snap() -> f64 {
     0.25 // 1/16
 }
 
+/// One automated control: a device knob, or a Main Mixer control when
+/// `device` is HARDWARE_ID (see `mixer_param`).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Lane {
+    pub device: DeviceId,
+    pub param: usize,
+    /// The knob's own label and range, for drawing and editing the lane.
+    pub label: String,
+    pub min: f32,
+    pub max: f32,
+    pub log: bool,
+    /// (beat, value), sorted by beat.
+    pub points: Vec<(f64, f32)>,
+}
+
+impl Lane {
+    /// Straight lines between points, flat before the first and after the last.
+    pub fn value_at(&self, beat: f64) -> Option<f32> {
+        interpolate(&self.points, beat)
+    }
+
+    /// Add a point, replacing one already on that beat. Returns its index.
+    pub fn set_point(&mut self, beat: f64, value: f32) -> usize {
+        let i = self.points.partition_point(|p| p.0 < beat);
+        if self.points.get(i).is_some_and(|p| p.0 == beat) {
+            self.points[i].1 = value;
+        } else {
+            self.points.insert(i, (beat, value));
+        }
+        i
+    }
+
+    /// Recording over a passage: drop what was in `(from, to]`, then add `to`.
+    pub fn overwrite(&mut self, from: f64, to: f64, value: f32) {
+        self.points.retain(|p| p.0 <= from || p.0 > to);
+        self.set_point(to, value);
+    }
+}
+
+fn interpolate(points: &[(f64, f32)], beat: f64) -> Option<f32> {
+    let i = points.partition_point(|p| p.0 <= beat);
+    match (i.checked_sub(1).map(|j| points[j]), points.get(i)) {
+        (Some(a), Some(&b)) => {
+            let t = ((beat - a.0) / (b.0 - a.0)) as f32;
+            Some(a.1 + (b.1 - a.1) * t)
+        }
+        (Some(a), None) => Some(a.1),
+        (None, Some(b)) => Some(b.1),
+        (None, None) => None,
+    }
+}
+
+/// Lane parameter numbers for the Main Mixer: channel * 8 + the engine's
+/// SetMixer param, with channel MIXER_CHANNELS for the master section.
+pub fn mixer_param(channel: usize, param: usize) -> usize {
+    channel * 8 + param
+}
+
+/// A knob or fader the user just moved (or asked to automate).
+pub struct Touched {
+    pub device: DeviceId,
+    pub param: usize,
+    pub old: f32,
+    pub value: f32,
+    pub control: crate::widgets::Touch,
+}
+
 #[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Song {
     pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub lanes: Vec<Lane>,
 }
 
 impl Song {
@@ -72,9 +141,11 @@ impl Song {
             .filter(|d| devices::playable(d.kind))
             .map(|d| d.id)
             .collect();
-        let before = self.tracks.len();
+        let before = (self.tracks.len(), self.lanes.len());
         self.tracks.retain(|t| playable.contains(&t.device));
-        changed |= self.tracks.len() != before;
+        self.lanes
+            .retain(|l| l.device == HARDWARE_ID || rack.device(l.device).is_some());
+        changed |= (self.tracks.len(), self.lanes.len()) != before;
         for id in playable {
             if !self.tracks.iter().any(|t| t.device == id) {
                 self.tracks.push(Track {
@@ -88,6 +159,31 @@ impl Song {
             }
         }
         changed
+    }
+
+    pub fn lane(&self, device: DeviceId, param: usize) -> Option<&Lane> {
+        self.lanes.iter().find(|l| l.device == device && l.param == param)
+    }
+
+    /// The lane for this control, created (with no points) if need be.
+    pub fn lane_mut(&mut self, touched: &Touched) -> &mut Lane {
+        let (device, param) = (touched.device, touched.param);
+        let i = match self.lanes.iter().position(|l| l.device == device && l.param == param) {
+            Some(i) => i,
+            None => {
+                self.lanes.push(Lane {
+                    device,
+                    param,
+                    label: touched.control.label.clone(),
+                    min: touched.control.min,
+                    max: touched.control.max,
+                    log: touched.control.log,
+                    points: Vec::new(),
+                });
+                self.lanes.len() - 1
+            }
+        };
+        &mut self.lanes[i]
     }
 
     pub fn track_mut(&mut self, device: DeviceId) -> Option<&mut Track> {
@@ -128,7 +224,18 @@ impl Song {
             }
         }
         events.sort_by(|a, b| a.beat.partial_cmp(&b.beat).unwrap());
-        Box::new(CompiledSong { events })
+        let lanes = self
+            .lanes
+            .iter()
+            .filter(|l| !l.points.is_empty())
+            .map(|l| CompiledLane {
+                device: l.device,
+                param: l.param,
+                points: l.points.clone(),
+                last: f32::NAN,
+            })
+            .collect();
+        Box::new(CompiledSong { events, lanes })
     }
 }
 
@@ -144,4 +251,65 @@ pub struct NoteEvent {
 
 pub struct CompiledSong {
     pub events: Vec<NoteEvent>,
+    pub lanes: Vec<CompiledLane>,
+}
+
+pub struct CompiledLane {
+    pub device: DeviceId,
+    pub param: usize,
+    points: Vec<(f64, f32)>,
+    /// Last value handed out, so a flat stretch doesn't keep re-setting it.
+    last: f32,
+}
+
+impl CompiledLane {
+    /// The value to apply at `beat`, if it differs from the last one.
+    pub fn advance(&mut self, beat: f64) -> Option<f32> {
+        let value = interpolate(&self.points, beat)?;
+        (value != self.last).then(|| {
+            self.last = value;
+            value
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lane(points: &[(f64, f32)]) -> Lane {
+        Lane {
+            device: 1,
+            param: 0,
+            label: "CUT".into(),
+            min: 0.0,
+            max: 1.0,
+            log: false,
+            points: points.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_lane_holds_its_ends_and_ramps_between_points() {
+        let lane = lane(&[(4.0, 0.0), (8.0, 1.0)]);
+        assert_eq!(lane.value_at(0.0), Some(0.0));
+        assert_eq!(lane.value_at(6.0), Some(0.5));
+        assert_eq!(lane.value_at(20.0), Some(1.0));
+    }
+
+    #[test]
+    fn recording_over_a_passage_replaces_only_that_passage() {
+        let mut lane = lane(&[(0.0, 0.1), (2.0, 0.2), (3.0, 0.3), (9.0, 0.9)]);
+        lane.overwrite(1.0, 4.0, 0.5);
+        assert_eq!(lane.points, vec![(0.0, 0.1), (4.0, 0.5), (9.0, 0.9)]);
+    }
+
+    #[test]
+    fn a_compiled_lane_only_reports_changes() {
+        let mut song = Song::default();
+        song.lanes.push(lane(&[(0.0, 0.5)]));
+        let mut compiled = song.compile();
+        assert_eq!(compiled.lanes[0].advance(0.0), Some(0.5));
+        assert_eq!(compiled.lanes[0].advance(1.0), None);
+    }
 }

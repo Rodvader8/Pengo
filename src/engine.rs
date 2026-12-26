@@ -1,5 +1,5 @@
 use crate::devices::{self, DeviceKind, Smoothed};
-use crate::graph::{CompiledGraph, DeviceId, MAX_BLOCK, METERS, Meters, MIXER_CHANNELS, ProcessCtx};
+use crate::graph::{CompiledGraph, DeviceId, HARDWARE_ID, MAX_BLOCK, METERS, Meters, MIXER_CHANNELS, ProcessCtx};
 use crate::song::CompiledSong;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::Arc;
@@ -490,28 +490,48 @@ impl AudioState {
                     param,
                     value,
                 } => {
-                    if channel == MIXER_CHANNELS {
-                        match param {
-                            0 => self.master_level.target = value,
-                            1 => self.return_level.target = value,
-                            _ => {}
-                        }
-                    } else if let Some(strip) = self.strips.get_mut(channel) {
-                        match param {
-                            0 => strip.level.target = value,
-                            1 => strip.pan.target = value,
-                            2 => strip.muted = value >= 0.5,
-                            3 => strip.soloed = value >= 0.5,
-                            4 => strip.send = value,
-                            _ => {}
-                        }
-                        if param == 2 || param == 3 {
-                            self.update_gates();
-                        }
-                    }
+                    self.set_mixer(channel, param, value);
                 }
             }
         }
+    }
+
+    fn set_mixer(&mut self, channel: usize, param: usize, value: f32) {
+        if channel == MIXER_CHANNELS {
+            match param {
+                0 => self.master_level.target = value,
+                1 => self.return_level.target = value,
+                _ => {}
+            }
+        } else if let Some(strip) = self.strips.get_mut(channel) {
+            match param {
+                0 => strip.level.target = value,
+                1 => strip.pan.target = value,
+                2 => strip.muted = value >= 0.5,
+                3 => strip.soloed = value >= 0.5,
+                4 => strip.send = value,
+                _ => {}
+            }
+            if param == 2 || param == 3 {
+                self.update_gates();
+            }
+        }
+    }
+
+    /// Move every automated control to its value at `beat`.
+    fn apply_automation(&mut self, beat: f64) {
+        let Some(mut song) = self.song.take() else { return };
+        for lane in song.lanes.iter_mut() {
+            let Some(value) = lane.advance(beat) else { continue };
+            if lane.device == HARDWARE_ID {
+                self.set_mixer(lane.param / 8, lane.param % 8, value);
+            } else if let Some(graph) = &mut self.graph
+                && let Some(node) = graph.nodes.iter_mut().find(|n| n.id == lane.device)
+            {
+                node.dsp.set_param(lane.param, value);
+            }
+        }
+        self.song = Some(song);
     }
 
     /// Adopt a newly compiled graph, migrating DSP state (box swaps only)
@@ -563,11 +583,11 @@ impl AudioState {
     }
 
     /// Point the event cursor at the first event at/after the position.
-    fn reseek(&mut self) {
+    fn reseek(&mut self, from: f64) {
         if let Some(song) = &self.song {
             self.cursor = song
                 .events
-                .partition_point(|e| e.beat < self.position_beats);
+                .partition_point(|e| e.beat < from);
         }
         self.need_reseek = false;
     }
@@ -624,7 +644,9 @@ impl AudioState {
         // at callback granularity; the notes sound in this same buffer).
         if playing {
             if self.need_reseek {
-                self.reseek();
+                // From the start of this buffer, not its end: a song
+                // swapped in mid-play must not skip this buffer's note-offs.
+                self.reseek(start_beats);
             }
             if let Some((loop_end, loop_start)) = wrap {
                 self.dispatch_until(loop_end);
@@ -633,6 +655,7 @@ impl AudioState {
                 }
             }
             self.dispatch_until(self.position_beats);
+            self.apply_automation(start_beats);
         }
 
         // Device graph in blocks, then the Main Mixer sum onto the click.

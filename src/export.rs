@@ -57,26 +57,15 @@ pub fn render_wav(
     stems: bool,
 ) -> Result<Vec<std::path::PathBuf>, String> {
     let mut graph = spec.rack.compile(spec.sample_rate, cache);
-    let compiled = spec.song.compile();
+    let mut compiled = spec.song.compile();
 
-    // Static strip gains (offline render doesn't need smoothing).
+    // Mixer settings, local so automation can move them.
     let any_solo = spec.mixer.solos.iter().any(|s| *s);
-    let strip_gains: Vec<(f32, f32)> = (0..MIXER_CHANNELS)
-        .map(|c| {
-            let audible = !spec.mixer.mutes[c] && (!any_solo || spec.mixer.solos[c]);
-            if !audible {
-                return (0.0, 0.0);
-            }
-            // Master fader applied at the mix sum, not here, so stems are
-            // pre-master (standard stem convention).
-            crate::graph::strip_gains(spec.mixer.levels[c], spec.mixer.pans[c])
-        })
-        .collect();
-
-    graph.set_send_gains(std::array::from_fn(|c| {
-        let (l, r) = strip_gains[c];
-        [l * spec.mixer.sends[c], r * spec.mixer.sends[c]]
-    }));
+    let mut levels = spec.mixer.levels;
+    let mut pans = spec.mixer.pans;
+    let mut sends = spec.mixer.sends;
+    let mut master = spec.mixer.master;
+    let mut return_level = spec.mixer.return_level;
 
     let beats_per_sample = spec.tempo_bpm / 60.0 / spec.sample_rate;
     let song_frames = (spec.end_beats / beats_per_sample).ceil() as usize;
@@ -138,7 +127,13 @@ pub fn render_wav(
                 if event.beat >= end_of_block {
                     break;
                 }
-                if let Some(node) = graph.nodes.iter_mut().find(|n| n.id == event.device) {
+                if event.via_cv {
+                    if event.on {
+                        graph.seq_note_on(event.device, event.key, event.velocity);
+                    } else {
+                        graph.seq_note_off(event.device, event.key);
+                    }
+                } else if let Some(node) = graph.nodes.iter_mut().find(|n| n.id == event.device) {
                     if event.on {
                         node.dsp.note_on(event.key, event.velocity);
                     } else {
@@ -151,7 +146,43 @@ pub fn render_wav(
             for node in graph.nodes.iter_mut() {
                 node.dsp.all_notes_off();
             }
+            graph.clear_seq_notes();
         }
+
+        if in_song {
+            for lane in compiled.lanes.iter_mut() {
+                let Some(value) = lane.advance(start_beats) else { continue };
+                if lane.device != crate::graph::HARDWARE_ID {
+                    if let Some(node) = graph.nodes.iter_mut().find(|n| n.id == lane.device) {
+                        node.dsp.set_param(lane.param, value);
+                    }
+                    continue;
+                }
+                let (c, control) = (lane.param / 8, lane.param % 8);
+                match (c < MIXER_CHANNELS, control) {
+                    (true, 0) => levels[c] = value,
+                    (true, 1) => pans[c] = value,
+                    (true, 4) => sends[c] = value,
+                    (false, 0) => master = value,
+                    (false, 1) => return_level = value,
+                    _ => {}
+                }
+            }
+        }
+
+        // Master fader applied at the mix sum, not here, so stems are
+        // pre-master (standard stem convention).
+        let strip_gains: [(f32, f32); MIXER_CHANNELS] = std::array::from_fn(|c| {
+            let audible = !spec.mixer.mutes[c] && (!any_solo || spec.mixer.solos[c]);
+            if !audible {
+                return (0.0, 0.0);
+            }
+            crate::graph::strip_gains(levels[c], pans[c])
+        });
+        graph.set_send_gains(std::array::from_fn(|c| {
+            let (l, r) = strip_gains[c];
+            [l * sends[c], r * sends[c]]
+        }));
 
         let ctx = crate::graph::ProcessCtx {
             sample_rate: spec.sample_rate,
@@ -179,7 +210,7 @@ pub fn render_wav(
                 let returned = graph
                     .master(crate::graph::RETURN_PORT + side)
                     .map_or(0.0, |b| b[i])
-                    * spec.mixer.return_level;
+                    * return_level;
                 *out += returned;
                 if let Some(stem) = &mut return_stem {
                     let v = (returned.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
@@ -187,7 +218,7 @@ pub fn render_wav(
                 }
             }
             for s in mix {
-                let v = (s * spec.mixer.master).clamp(-1.0, 1.0);
+                let v = (s * master).clamp(-1.0, 1.0);
                 writer
                     .write_sample((v * i16::MAX as f32) as i16)
                     .map_err(|e| e.to_string())?;
@@ -265,5 +296,55 @@ mod tests {
         for file in files {
             std::fs::remove_file(file).ok();
         }
+    }
+
+    #[test]
+    fn export_follows_a_mixer_lane() {
+        let mut rack = Rack::new();
+        let synth = rack.add_device(DeviceKind::Synth);
+        let mut song = Song::default();
+        song.tracks.push(Track {
+            device: synth,
+            clips: vec![Clip {
+                start: 0.0,
+                length: 4.0,
+                notes: vec![Note { key: 60, start: 0.0, length: 4.0, velocity: 1.0 }],
+            }],
+            snap: crate::song::default_snap(),
+            via_cv: false,
+            midi_channel: None,
+        });
+        // Channel 1's fader: down for two beats, then up.
+        song.lanes.push(crate::song::Lane {
+            device: crate::graph::HARDWARE_ID,
+            param: crate::song::mixer_param(0, 0),
+            label: "CH 1 LEVEL".into(),
+            min: 0.0,
+            max: 1.25,
+            log: false,
+            points: vec![(2.0, 0.0), (2.01, 0.8)],
+        });
+
+        let path = std::env::temp_dir().join("pengo_export_lane_test.wav");
+        let spec = ExportSpec {
+            rack: &rack,
+            song: &song,
+            mixer: &MixerState::default(),
+            tempo_bpm: 120.0,
+            sample_rate: 44100.0,
+            end_beats: 4.0,
+        };
+        let files =
+            render_wav(&spec, &mut SampleCache::default(), &path, false).expect("render");
+        let samples: Vec<u16> = hound::WavReader::open(&files[0])
+            .expect("open wav")
+            .samples::<i16>()
+            .map(|s| s.unwrap().unsigned_abs())
+            .collect();
+        std::fs::remove_file(&files[0]).ok();
+        // Stereo at 44.1 kHz and 120 bpm: 44100 samples per beat.
+        let peak = |from: usize, to: usize| *samples[from * 44100..to * 44100].iter().max().unwrap();
+        assert_eq!(peak(0, 1), 0, "fader is down for the first beats");
+        assert!(peak(3, 4) > 2000, "fader came back up: {}", peak(3, 4));
     }
 }

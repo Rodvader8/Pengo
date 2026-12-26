@@ -1,6 +1,6 @@
 use crate::devices;
 use crate::graph::{DeviceId, Rack};
-use crate::song::{Clip, Note, Song};
+use crate::song::{Lane, Clip, Note, Song};
 use crate::theme;
 use crate::transport::Transport;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
@@ -126,6 +126,55 @@ enum NoteDrag {
     Move { anchor: Pos2, notes: Vec<(usize, f64, u8)> },
 }
 
+/// Names of the automation lanes, under the track names.
+fn lane_list(song: &mut Song, rack: &Rack, ui: &mut Ui) -> bool {
+    let mut changed = false;
+    let mut delete = None;
+    for (i, lane) in song.lanes.iter_mut().enumerate() {
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(LIST_W - 4.0, TRACK_H - 4.0), Sense::click());
+        response.context_menu(|ui| {
+            if ui.button("Clear points").clicked() {
+                lane.points.clear();
+                changed = true;
+                ui.close();
+            }
+            if ui.button("Delete lane").clicked() {
+                delete = Some(i);
+                ui.close();
+            }
+        });
+        let owner = match rack.device(lane.device) {
+            Some(device) if device.custom_name.is_some() => device.display_name().to_string(),
+            Some(device) => format!("{} {}", devices::name(device.kind), device.id),
+            None => "Mixer".to_string(),
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 3.0, theme::PANEL_EDGE);
+        painter.text(
+            rect.min + vec2(16.0, 13.0),
+            egui::Align2::LEFT_CENTER,
+            &lane.label,
+            egui::FontId::proportional(11.0),
+            theme::ACCENT,
+        );
+        painter.text(
+            rect.min + vec2(16.0, 28.0),
+            egui::Align2::LEFT_CENTER,
+            owner,
+            egui::FontId::proportional(9.0),
+            theme::TEXT_DIM,
+        );
+        response.on_hover_text("Automation lane. Right-click to clear or delete it.");
+        ui.add_space(4.0);
+    }
+    if let Some(i) = delete {
+        song.lanes.remove(i);
+        changed = true;
+    }
+    changed
+}
+
 pub struct SeqUi {
     pub open_clip: Option<(DeviceId, usize)>,
     /// Clip highlighted by a single click (copy/duplicate target).
@@ -145,6 +194,8 @@ pub struct SeqUi {
     drag_clip: Option<(DeviceId, usize, ClipDrag)>,
     /// Loop-region edit in progress on the ruler, see `LoopDrag`.
     drag_loop: Option<LoopDrag>,
+    /// (lane, point) being dragged.
+    drag_point: Option<(usize, usize)>,
     pending_note: Option<(u8, usize)>,
     /// Note edge-resize or body-move in progress, see `NoteDrag`.
     drag_note: Option<NoteDrag>,
@@ -168,6 +219,7 @@ impl Default for SeqUi {
             last_open: None,
             drag_clip: None,
             drag_loop: None,
+            drag_point: None,
             pending_note: None,
             drag_note: None,
             audition: None,
@@ -382,15 +434,21 @@ impl SeqUi {
 
         ui.allocate_ui(vec2(ui.available_width(), arrange_h), |ui| {
             ui.set_min_height(arrange_h);
-            ui.horizontal_top(|ui| {
-                changed |= self.track_list(song, rack, selected, arrange_h, ui);
-                egui::ScrollArea::horizontal()
-                    .id_salt("arrange_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        changed |= self.arrange(song, rack, transport, arrange_h, ui);
+            // Automation lanes can outgrow the panel.
+            egui::ScrollArea::vertical()
+                .id_salt("track_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        changed |= self.track_list(song, rack, selected, arrange_h, ui);
+                        egui::ScrollArea::horizontal()
+                            .id_salt("arrange_scroll")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                changed |= self.arrange(song, rack, transport, arrange_h, ui);
+                            });
                     });
-            });
+                });
         });
 
         if editor_open {
@@ -414,7 +472,8 @@ impl SeqUi {
             ui.set_width(LIST_W);
             ui.set_min_height(height);
             ui.add_space(RULER_H);
-            if song.tracks.is_empty() {
+            // Not once there are lanes: the label would push their names down.
+            if song.tracks.is_empty() && song.lanes.is_empty() {
                 ui.label(
                     RichText::new("create an instrument\nto get a track")
                         .size(9.0)
@@ -517,6 +576,7 @@ impl SeqUi {
                 }
                 ui.add_space(4.0);
             }
+            changed |= lane_list(song, rack, ui);
         });
         changed
     }
@@ -538,7 +598,7 @@ impl SeqUi {
         let content_beats = ((last_end / 16.0).ceil() * 16.0 + 32.0).max(64.0);
         let size = vec2(
             content_beats as f32 * PPB,
-            height.max(RULER_H + song.tracks.len() as f32 * TRACK_H),
+            height.max(RULER_H + (song.tracks.len() + song.lanes.len()) as f32 * TRACK_H),
         );
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let painter = ui.painter();
@@ -626,7 +686,10 @@ impl SeqUi {
             }
         }
 
+        changed |= self.lanes(song, rect, &response, ui);
+
         // Playhead.
+        let painter = ui.painter();
         let px = to_x(transport.position_beats);
         painter.line_segment(
             [Pos2::new(px, rect.top()), Pos2::new(px, rect.bottom())],
@@ -803,6 +866,106 @@ impl SeqUi {
         }
 
         changed
+    }
+
+    /// Draw the automation lanes under the tracks and edit their points:
+    /// click to add, drag to move, right-click to remove.
+    fn lanes(&mut self, song: &mut Song, rect: Rect, response: &egui::Response, ui: &Ui) -> bool {
+        const PAD: f32 = 6.0;
+        const GRID: f64 = 0.25;
+        let top = rect.top() + RULER_H + song.tracks.len() as f32 * TRACK_H;
+        let painter = ui.painter();
+        let to_x = |beat: f64| rect.left() + beat as f32 * PPB;
+        let y_of = |lane: &Lane, row: usize, value: f32| {
+            let frac = if lane.log {
+                (value / lane.min).ln() / (lane.max / lane.min).ln()
+            } else {
+                (value - lane.min) / (lane.max - lane.min)
+            };
+            top + (row + 1) as f32 * TRACK_H - PAD - frac.clamp(0.0, 1.0) * (TRACK_H - 2.0 * PAD)
+        };
+        let value_at_y = |lane: &Lane, row: usize, y: f32| {
+            let bottom = top + (row + 1) as f32 * TRACK_H - PAD;
+            let frac = ((bottom - y) / (TRACK_H - 2.0 * PAD)).clamp(0.0, 1.0);
+            if lane.log {
+                lane.min * (lane.max / lane.min).powf(frac)
+            } else {
+                lane.min + frac * (lane.max - lane.min)
+            }
+        };
+
+        for (row, lane) in song.lanes.iter().enumerate() {
+            let line = top + (row + 1) as f32 * TRACK_H;
+            painter.line_segment(
+                [Pos2::new(rect.left(), line), Pos2::new(rect.right(), line)],
+                Stroke::new(1.0, Color32::from_white_alpha(14)),
+            );
+            let dots: Vec<Pos2> = lane
+                .points
+                .iter()
+                .map(|&(beat, value)| Pos2::new(to_x(beat), y_of(lane, row, value)))
+                .collect();
+            let (Some(&first), Some(&last)) = (dots.first(), dots.last()) else {
+                continue;
+            };
+            let mut path = vec![Pos2::new(rect.left(), first.y)];
+            path.extend_from_slice(&dots);
+            path.push(Pos2::new(rect.right(), last.y));
+            painter.add(egui::Shape::line(path, Stroke::new(1.5, theme::ACCENT)));
+            for dot in dots {
+                painter.circle_filled(dot, 3.0, theme::ACCENT);
+            }
+        }
+
+        let Some(pos) = response.interact_pointer_pos() else {
+            return false;
+        };
+        // A drag starts where the button went down, not where it is by the
+        // time egui calls it a drag.
+        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+        let row_of = |y: f32| {
+            let row = ((y - top) / TRACK_H).floor();
+            (row >= 0.0 && (row as usize) < song.lanes.len()).then_some(row as usize)
+        };
+        let near = |row: usize, at: Pos2| {
+            let lane = &song.lanes[row];
+            lane.points.iter().position(|&(beat, value)| {
+                Pos2::new(to_x(beat), y_of(lane, row, value)).distance(at) < 7.0
+            })
+        };
+        let beat_at = |x: f32| (((x - rect.left()) / PPB) as f64 / GRID).round().max(0.0) * GRID;
+
+        if response.drag_started()
+            && let Some(row) = row_of(press.y)
+        {
+            self.drag_point = near(row, press).map(|i| (row, i));
+        }
+        if let Some((row, i)) = self.drag_point {
+            if response.dragged() && row < song.lanes.len() && i < song.lanes[row].points.len() {
+                let lane = &mut song.lanes[row];
+                // Keep the points in order: stop at the neighbours.
+                let low = if i == 0 { 0.0 } else { lane.points[i - 1].0 + GRID / 4.0 };
+                let high = lane.points.get(i + 1).map_or(f64::MAX, |p| p.0 - GRID / 4.0);
+                lane.points[i] = (beat_at(pos.x).min(high).max(low), value_at_y(lane, row, pos.y));
+            }
+            if response.drag_stopped() {
+                self.drag_point = None;
+                return true;
+            }
+        } else if let Some(row) = row_of(pos.y) {
+            if response.secondary_clicked()
+                && let Some(i) = near(row, pos)
+            {
+                song.lanes[row].points.remove(i);
+                return true;
+            }
+            if response.clicked() && near(row, pos).is_none() {
+                let value = value_at_y(&song.lanes[row], row, pos.y);
+                song.lanes[row].set_point(beat_at(pos.x), value);
+                return true;
+            }
+        }
+        false
     }
 
     fn editor(
@@ -1480,6 +1643,7 @@ mod tests {
     fn song_with_two_tracks() -> (Song, DeviceId, DeviceId) {
         let (a, b): (DeviceId, DeviceId) = (1, 2);
         let song = Song {
+            lanes: Vec::new(),
             tracks: vec![
                 Track {
                     device: a,

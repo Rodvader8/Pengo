@@ -116,7 +116,61 @@ pub fn knob(
         theme::TEXT_DIM,
     );
 
+    track_touch(&mut response, label, min, max, log);
     response.on_hover_text(format!("{label}: {value:.2} (double-click resets)"))
+}
+
+/// What the last moved knob or fader was, left in egui's memory for whoever
+/// knows which parameter it drives (see `take_touch`).
+#[derive(Clone)]
+pub struct Touch {
+    pub label: String,
+    pub min: f32,
+    pub max: f32,
+    pub log: bool,
+    /// The user picked "Automate" rather than moving it.
+    pub add_lane: bool,
+}
+
+fn touch_id() -> egui::Id {
+    egui::Id::new("automation_touch")
+}
+
+pub fn take_touch(ctx: &egui::Context) -> Option<Touch> {
+    ctx.data_mut(|d| {
+        let touch = d.get_temp::<Touch>(touch_id());
+        d.remove::<Touch>(touch_id());
+        touch
+    })
+}
+
+/// For a knob drawn on a different scale from the value it stores: give the
+/// pending touch the stored value's range.
+pub fn retouch_range(ctx: &egui::Context, min: f32, max: f32, log: bool) {
+    ctx.data_mut(|d| {
+        if let Some(touch) = d.get_temp::<Touch>(touch_id()) {
+            d.insert_temp(touch_id(), Touch { min, max, log, ..touch });
+        }
+    });
+}
+
+/// Right-click "Automate", and note what moved. "Automate" marks the control
+/// changed so the caller reports which parameter it is.
+fn track_touch(response: &mut Response, label: &str, min: f32, max: f32, log: bool) {
+    let mut add_lane = false;
+    response.context_menu(|ui| {
+        if ui.button(format!("Automate {label}")).clicked() {
+            add_lane = true;
+            ui.close();
+        }
+    });
+    if add_lane {
+        response.mark_changed();
+    }
+    if response.changed() {
+        let touch = Touch { label: label.to_string(), min, max, log, add_lane };
+        response.ctx.data_mut(|d| d.insert_temp(touch_id(), touch));
+    }
 }
 
 /// Compact knob for dense panels (mixer strips, drum rows).
@@ -163,6 +217,7 @@ pub fn knob_small(
         egui::FontId::proportional(8.0),
         theme::TEXT_DIM,
     );
+    track_touch(&mut response, label, min, max, false);
     response.on_hover_text(format!("{label}: {value:.2} (double-click resets)"))
 }
 
@@ -237,6 +292,7 @@ pub fn fader(ui: &mut Ui, value: &mut f32, height: f32) -> Response {
         ],
         Stroke::new(1.5, Color32::from_rgb(10, 10, 12)),
     );
+    track_touch(&mut response, "LEVEL", 0.0, max, false);
     response.on_hover_text(format!("{value:.2} (0.80 = unity, double-click resets)"))
 }
 

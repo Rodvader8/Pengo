@@ -3,6 +3,7 @@ use crate::devices::{self, DeviceKind, PortKind};
 use crate::engine::EngineHandle;
 use crate::graph::{DeviceId, HARDWARE_ID, InPort, OutPort, Rack};
 use crate::sample::SampleCache;
+use crate::song::Touched;
 use crate::theme;
 use crate::widgets;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
@@ -77,6 +78,8 @@ struct PresetEntry {
 pub struct RackOutput {
     pub topology_changed: bool,
     pub param_changes: Vec<(DeviceId, usize, f32)>,
+    /// Knobs and faders moved this frame, for automation.
+    pub touched: Vec<Touched>,
     /// Set by the FILE toolbar menu; the app runs it after the frame's
     /// rack pass (the dialogs block).
     pub file_action: Option<crate::app::FileAction>,
@@ -927,6 +930,8 @@ fn front_content(
                 .expect("device exists");
             devices::sync_dynamic_params(device);
             let kind = device.kind;
+            let before = device.params.clone();
+            widgets::take_touch(ui.ctx());
             let (changes, samples_changed) = devices::front_ui(
                 kind,
                 id,
@@ -937,8 +942,16 @@ fn front_content(
                 live,
                 ui,
             );
+            let touch = widgets::take_touch(ui.ctx());
+            // Asking for a lane re-reports the value; that isn't an edit.
+            let edited = !changes.is_empty() && !touch.as_ref().is_some_and(|t| t.add_lane);
             for (param, value) in changes {
                 out.param_changes.push((id, param, value));
+                if let Some(control) = &touch {
+                    let old = before.get(param).copied().unwrap_or(value);
+                    let control = control.clone();
+                    out.touched.push(Touched { device: id, param, old, value, control });
+                }
             }
             if samples_changed {
                 // Fresh content: bump revision so the recompiled DSP (with
@@ -948,12 +961,7 @@ fn front_content(
                 out.topology_changed = true;
             }
             // Any edit means the settings have drifted from the patch.
-            if samples_changed
-                || out
-                    .param_changes
-                    .iter()
-                    .any(|(dev, _, _)| *dev == id)
-            {
+            if samples_changed || edited {
                 device.patch_dirty = true;
             }
         }

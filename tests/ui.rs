@@ -133,3 +133,56 @@ fn mixer_has_a_send_per_channel_and_a_return() {
     // Flipping the rack with Tab mustn't stop the other shortcuts working.
     assert!(harness.query_by_label("MASTER").is_some(), "F5 did not open the mixer");
 }
+
+fn click_at(harness: &mut Harness<'static, PengoApp>, pos: egui::Pos2, button: egui::PointerButton) {
+    harness.hover_at(pos);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        });
+    }
+    harness.run_steps(3);
+}
+
+#[test]
+fn a_knob_can_be_automated() {
+    let mut harness = app();
+    harness.run_steps(3);
+    create(&mut harness, "Digital Delay");
+    let wet = egui::pos2(327.0, 169.0);
+    click_at(&mut harness, wet, egui::PointerButton::Secondary);
+    harness.get_by_label("Automate WET").click();
+    harness.run_steps(3);
+    let lane = |h: &Harness<'static, PengoApp>| h.state().song().lanes[0].clone();
+    assert_eq!((lane(&harness).label.as_str(), lane(&harness).param), ("WET", 2));
+    assert_eq!(lane(&harness).points.len(), 1);
+
+    // Click in the lane to add a point at bar 3, near the top.
+    click_at(&mut harness, egui::pos2(167.0 + 8.0 * 28.0, 338.0), egui::PointerButton::Primary);
+    let points = lane(&harness).points;
+    assert_eq!(points.len(), 2, "{points:?}");
+    assert!(points[1].0 == 8.0 && points[1].1 > 0.8, "{points:?}");
+
+    // Record a knob move over it.
+    harness.get_by_label("\u{23fa}").click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    harness.drag_at(wet);
+    for step in 1..=4 {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        harness.hover_at(wet - egui::vec2(0.0, 12.0 * step as f32));
+        harness.run_steps(2);
+    }
+    harness.drop_at(wet - egui::vec2(0.0, 48.0));
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(3);
+    let points = lane(&harness).points;
+    assert!(points.len() > 3, "nothing recorded: {points:?}");
+    assert!(points.windows(2).all(|p| p[0].0 < p[1].0), "out of order: {points:?}");
+    shot(&mut harness, "automation_lane");
+}
