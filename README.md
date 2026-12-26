@@ -35,7 +35,7 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 - **Patches and drumsets** - save any device's settings as a `.orpt` patch; drum devices also save sounds-only `.orkit` drumsets that swap kits without touching the pattern
 - **Preset browser** - every device kind has its own `presets/<device>/` folder with a searchable, category-grouped in-app browser, ready to use even before you've populated it
 - **VST3 hosting** - run third-party VST3 instruments as rack devices, playable from the piano roll; open each plugin's own GUI in a floating window (knob moves there sync back for saving) or use the auto-generated parameter panel; the plugin's full internal state (loaded preset and all) persists in projects and patches
-- **Console mixer** - 8 channel strips with faders, pan, mute/solo and live LED metering, plus a master section
+- **Console mixer** - 8 channel strips with faders, pan, a post-fader send, mute/solo and live LED metering, plus a master section with the effect return
 - **Any time signature** - 3/4, 5/4, 6/8, 7/8... the metronome, bar grid and clip snapping all follow
 - **Undo/redo** (Ctrl+Z / Ctrl+Shift+Z) for every rack, sequencer and mixer edit
 - **Hardware MIDI input** - auto-connects to your MIDI keyboard: real velocity, pitch bend (±2 semitones), mod-wheel vibrato, and sustain pedal all work live; other CCs forward to VST3 plugins. Switch ports from the rack toolbar
@@ -115,7 +115,7 @@ Every device has a small **▾/▸ fold arrow** near its top-right corner - clic
 
 ### The rear of the rack
 
-Press **Tab** (or the FRONT/REAR button) to flip the rack. Every device shows its jacks; the fixed **Hardware Interface** at the top exposes 8 stereo input pairs - the Main Mixer channels. **Drag from jack to jack** to connect a cable (red = audio, yellow = CV); **right-click a jack** to unplug it. Incompatible or cycle-creating connections are refused. Re-patching is seamless during playback.
+Press **Tab** (or the FRONT/REAR button) to flip the rack. Every device shows its jacks; the fixed **Hardware Interface** at the top exposes 8 stereo input pairs (the Main Mixer channels), plus a SEND output and RETURN input for sharing an effect between channels. **Drag from jack to jack** to connect a cable (red = audio, yellow = CV); **right-click a jack** to unplug it. Incompatible or cycle-creating connections are refused. Re-patching is seamless during playback.
 
 ### Instruments
 
@@ -210,7 +210,7 @@ Opens below the arrange area:
 
 ## The Main Mixer
 
-Eight console strips (one per Hardware Interface stereo pair) plus the Master Section:
+Eight console strips (one per Hardware Interface stereo pair) plus the Master Section. Each strip's **SEND** knob feeds the Hardware Interface's SEND outputs after the fader, and **RETURN** on the Master Section brings the effect patched there back into the mix:
 
 - Each strip shows the device feeding it, with **pan**, a **fader** (unity marked at 0.8, double-click resets), **M**ute, **S**olo, and a live **LED meter** fed by peaks measured on the audio thread
 - Each strip's border is tinted to match its feeding device's own faceplate colour from the Rack, and a groove divider separates every strip - the fastest way to spot "which fader is my synth" across a full mixer without reading labels
@@ -245,7 +245,7 @@ A physical MIDI keyboard works the same way - notes go to whichever device holds
 - **Projects** save as `.orsn` files - human-readable JSON containing every device and knob setting, all cables, clips, notes and velocities, tempo, time signature, per-track snap, loop, and the full mixer state. Sample and plugin references are stored as paths
 - All of the above are also on the Rack's **FILE** menu, next to CREATE
 - **WAV export** (Ctrl+E) bounces the whole song offline - all devices, effects, drum patterns and mixer settings - to a 16-bit stereo WAV, with a 2-second tail for reverbs to ring out. The render length covers your clips or the loop region, whichever is longer
-- **Stem export** (Ctrl+Shift+E) writes the mix *plus* one WAV per connected mixer channel in a single render pass, named after the feeding device (`song - CH1 Poly Synth 1.wav`, ...). Stems are post-fader/pan/mute but pre-master - the standard convention for mixing elsewhere
+- **Stem export** (Ctrl+Shift+E) writes the mix *plus* one WAV per connected mixer channel in a single render pass, named after the feeding device (`song - CH1 Poly Synth 1.wav`, ...). Anything patched into RETURN gets its own `- Return.wav` stem. Stems are post-fader/pan/mute but pre-master - the standard convention for mixing elsewhere
 - **MIDI export** writes the piano-roll note data (not audio) as a Standard MIDI File, so a part can be reused in another DAW or sampler. **Export MIDI - Song** (Ctrl+M) writes every track with notes as one multi-track `.mid` file, each track named after its device. **Export MIDI - Selected Track** (Ctrl+Shift+M) exports just the track holding Master Keyboard Input (click a faceplate to select it) as a 2-track file (tempo + notes). Note keys export as plain MIDI note numbers even for slice-selector devices (Loop Slicer/Octo Slicer, Drum Sampler/Machine) - the most faithful translation of what the piano roll already treats them as
 - **MIDI import** (Ctrl+I) opens a `.mid` file and shows every track it found (name + note count) so you can pick a **device kind** for each one (or Skip it) and optionally **Load Patch...** a matching `.orpt` before anything is created - nothing happens until you click Import. Each imported track becomes a new device + track with one clip holding that track's notes, snapped to whole bars. Sustain-pedal (CC64) data is baked into note lengths, so pedalled piano performances import sounding held rather than choppy. The file's tempo/time signature (if present) can optionally be applied to the project too, each behind its own checkbox
 - Older project files remain loadable as the app grows (new device parameters are padded with defaults on load)

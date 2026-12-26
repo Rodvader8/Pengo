@@ -69,14 +69,14 @@ pub fn render_wav(
             }
             // Master fader applied at the mix sum, not here, so stems are
             // pre-master (standard stem convention).
-            let angle = (spec.mixer.pans[c] + 1.0) * std::f32::consts::FRAC_PI_4;
-            let gain = spec.mixer.levels[c];
-            (
-                gain * angle.cos() * std::f32::consts::SQRT_2,
-                gain * angle.sin() * std::f32::consts::SQRT_2,
-            )
+            crate::graph::strip_gains(spec.mixer.levels[c], spec.mixer.pans[c])
         })
         .collect();
+
+    graph.set_send_gains(std::array::from_fn(|c| {
+        let (l, r) = strip_gains[c];
+        [l * spec.mixer.sends[c], r * spec.mixer.sends[c]]
+    }));
 
     let beats_per_sample = spec.tempo_bpm / 60.0 / spec.sample_rate;
     let song_frames = (spec.end_beats / beats_per_sample).ceil() as usize;
@@ -112,6 +112,15 @@ pub fn render_wav(
             };
             stem_writers.push(writer);
         }
+    }
+    let mut return_stem = None;
+    if stems && spec.rack.connections.iter().any(|c| {
+        c.to.device == crate::graph::HARDWARE_ID && c.to.port >= crate::graph::RETURN_PORT
+    }) {
+        let base = path.with_extension("");
+        let stem_path = std::path::PathBuf::from(format!("{} - Return.wav", base.to_string_lossy()));
+        return_stem = Some(hound::WavWriter::create(&stem_path, writer_spec).map_err(|e| e.to_string())?);
+        written.push(stem_path);
     }
 
     let mut cursor = 0usize;
@@ -166,6 +175,17 @@ pub fn render_wav(
                     }
                 }
             }
+            for (side, out) in mix.iter_mut().enumerate() {
+                let returned = graph
+                    .master(crate::graph::RETURN_PORT + side)
+                    .map_or(0.0, |b| b[i])
+                    * spec.mixer.return_level;
+                *out += returned;
+                if let Some(stem) = &mut return_stem {
+                    let v = (returned.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                    stem.write_sample(v).map_err(|e| e.to_string())?;
+                }
+            }
             for s in mix {
                 let v = (s * spec.mixer.master).clamp(-1.0, 1.0);
                 writer
@@ -177,7 +197,7 @@ pub fn render_wav(
     }
 
     writer.finalize().map_err(|e| e.to_string())?;
-    for stem in stem_writers.into_iter().flatten() {
+    for stem in stem_writers.into_iter().flatten().chain(return_stem) {
         stem.finalize().map_err(|e| e.to_string())?;
     }
     Ok(written)

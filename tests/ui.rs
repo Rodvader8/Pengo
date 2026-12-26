@@ -115,3 +115,21 @@ fn a_midi_channel_plays_its_own_track() {
     let velocity = harness.state().song().tracks[0].clips[0].notes[0].velocity;
     assert!((velocity - 64.0 / 127.0).abs() < 1e-6, "recorded velocity {velocity}");
 }
+
+#[test]
+fn mixer_has_a_send_per_channel_and_a_return() {
+    let mut harness = app();
+    harness.run_steps(3);
+    create(&mut harness, "Poly Synth");
+    create(&mut harness, "Digital Delay");
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(3);
+    shot(&mut harness, "rear_send_return");
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(3);
+    harness.key_press(egui::Key::F5);
+    harness.run_steps(3);
+    shot(&mut harness, "mixer_send_return");
+    // Flipping the rack with Tab mustn't stop the other shortcuts working.
+    assert!(harness.query_by_label("MASTER").is_some(), "F5 did not open the mixer");
+}

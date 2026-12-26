@@ -31,6 +31,8 @@ pub struct Snapshot {
     pub mixer_mutes: [bool; MIXER_CHANNELS],
     pub mixer_solos: [bool; MIXER_CHANNELS],
     pub mixer_master: f32,
+    pub mixer_sends: [f32; MIXER_CHANNELS],
+    pub mixer_return: f32,
 }
 
 impl Snapshot {
@@ -49,6 +51,8 @@ impl Snapshot {
             mixer_mutes: mixer.mutes,
             mixer_solos: mixer.solos,
             mixer_master: mixer.master,
+            mixer_sends: mixer.sends,
+            mixer_return: mixer.return_level,
         }
     }
 
@@ -72,6 +76,8 @@ impl Snapshot {
         mixer.mutes = self.mixer_mutes;
         mixer.solos = self.mixer_solos;
         mixer.master = self.mixer_master;
+        mixer.sends = self.mixer_sends;
+        mixer.return_level = self.mixer_return;
     }
 }
 
@@ -187,6 +193,8 @@ mod tests {
             mixer_mutes: [false; MIXER_CHANNELS],
             mixer_solos: [false; MIXER_CHANNELS],
             mixer_master: 0.8,
+            mixer_sends: [0.0; MIXER_CHANNELS],
+            mixer_return: 0.8,
         }
     }
 

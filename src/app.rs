@@ -288,6 +288,8 @@ impl PengoApp {
             mixer_mutes: self.mixer.mutes,
             mixer_solos: self.mixer.solos,
             mixer_master: self.mixer.master,
+            mixer_sends: self.mixer.sends,
+            mixer_return: self.mixer.return_level,
         };
         match data.save(&path) {
             Ok(()) => {
@@ -315,6 +317,8 @@ impl PengoApp {
                 self.mixer.mutes = p.mixer_mutes;
                 self.mixer.solos = p.mixer_solos;
                 self.mixer.master = p.mixer_master;
+                self.mixer.sends = p.mixer_sends;
+                self.mixer.return_level = p.mixer_return;
                 self.transport.apply_loaded(
                     p.tempo_bpm,
                     p.loop_enabled,
@@ -1115,8 +1119,13 @@ impl PengoApp {
 
     fn handle_keys(&mut self, ctx: &Context) {
         // Ignore shortcuts while typing in a text field.
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.text_edit_focused() {
             return;
+        }
+        // Tab flips the rack, but egui also uses it to focus a button, which
+        // would then take Space and friends. Nothing else wants that focus.
+        if let Some(id) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
         }
         self.handle_notes(ctx);
 

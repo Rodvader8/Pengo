@@ -348,7 +348,7 @@ It's cabled the same way as Scales & Chords: NOTES OUT to the instrument's SEQ C
 
 ### Hardware Interface (fixed)
 
-Top of the rack. Front: a label, a stereo LED meter showing the final post-master-fader output level (the same figure as the Main Mixer's own master meters, visible here without switching views), and the Pengo logo, which glows orange once the rack has at least one device (off on an empty rack). Rear: the 8 stereo input pairs that feed the Main Mixer. This is where every chain must terminate to be heard.
+Top of the rack. Front: a label, a stereo LED meter showing the final post-master-fader output level (the same figure as the Main Mixer's own master meters, visible here without switching views), and the Pengo logo, which glows orange once the rack has at least one device (off on an empty rack). Rear: the 8 stereo input pairs that feed the Main Mixer, a stereo **RETURN** input and the stereo **SEND** output (see §7). This is where every chain must terminate to be heard.
 
 ---
 
@@ -417,8 +417,17 @@ Eight strips + Master (F5):
 
 Gain staging: aim for channel meters living in the green with amber peaks; if the master hits red, pull the master or the loudest channels down. The engine hard-clips at 0 dBFS.
 
----
+### Send and return
 
+Share one effect between several channels, such as a single reverb for the whole mix:
+
+1. Create the effect. If it grabbed a mixer channel, unplug that.
+2. On the rear (Tab), drag **SEND L/R** on the Hardware Interface into the effect's inputs, and the effect's outputs into **RETURN L/R**.
+3. In the Main Mixer, turn up **SEND** on each channel you want in the effect. **RETURN** in the Master Section sets how much comes back.
+
+Set the effect fully wet, because the dry signal is already in the mix. Sends are post-fader, so a muted or un-soloed channel sends nothing. You can chain several effects between SEND and RETURN. A device fed by SEND can't be patched into a mixer channel, since it'd feed itself, and Pengo refuses the cable.
+
+---
 ## 8. Projects: saving and loading
 
 - **Ctrl+S** save, **Ctrl+Shift+S** save-as, **Ctrl+O** open, **Ctrl+N** new - or the Rack's **FILE** menu, same actions. The window title shows the project name
@@ -444,7 +453,7 @@ Same dialog, but alongside the mix you get **one WAV per connected mixer channel
 
 Both are also on the Rack's **FILE** menu as Export Mix.../Export Stems....
 
-Stem convention: **post-fader, post-pan, mute respected, pre-master**. Summing all stems at unity in another DAW reconstructs your mix exactly (the master fader is the only thing not baked in). Each stem includes its channel's full effect chain.
+Stem convention: **post-fader, post-pan, mute respected, pre-master**. If anything is patched into RETURN, it gets its own `<yourfile> - Return.wav`. Summing all stems at unity in another DAW reconstructs your mix exactly (the master fader is the only thing not baked in). Each stem includes its channel's full effect chain.
 
 Want more separation? Give each instrument its own mixer channel (things submixed through a Line Mixer arrive as one stem).
 

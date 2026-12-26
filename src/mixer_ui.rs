@@ -7,12 +7,14 @@ use egui::{Color32, RichText, Ui, vec2};
 
 // Main Mixer (F5): one console strip per Hardware Interface channel pair,
 // fixed Master Section on the right. Strip processing runs in the engine
-// (see ChannelStrip in engine.rs); this is the control surface.
+// (see ChannelStrip in engine.rs); this is the control surface. Each strip
+// has a post-fader send to the Hardware Interface's SEND outputs, and the
+// Master Section sets how much of the RETURN inputs comes back.
 
 const FADER_H: f32 = 150.0;
 /// Tall enough to cover every strip's contents; used to size the groove
 /// divider between strips (see widgets::divider_v).
-const STRIP_H: f32 = 250.0;
+const STRIP_H: f32 = 295.0;
 
 pub struct MixerState {
     pub levels: [f32; MIXER_CHANNELS],
@@ -20,6 +22,8 @@ pub struct MixerState {
     pub mutes: [bool; MIXER_CHANNELS],
     pub solos: [bool; MIXER_CHANNELS],
     pub master: f32,
+    pub sends: [f32; MIXER_CHANNELS],
+    pub return_level: f32,
     /// UI meter values with fall ballistics.
     meters: [f32; MIXER_CHANNELS],
     master_meters: [f32; 2],
@@ -33,6 +37,8 @@ impl Default for MixerState {
             mutes: [false; MIXER_CHANNELS],
             solos: [false; MIXER_CHANNELS],
             master: 0.8,
+            sends: [0.0; MIXER_CHANNELS],
+            return_level: 0.8,
             meters: [0.0; MIXER_CHANNELS],
             master_meters: [0.0; 2],
         }
@@ -55,7 +61,9 @@ impl MixerState {
                 param: 3,
                 value: if self.solos[c] { 1.0 } else { 0.0 },
             });
+            engine.send(Command::SetMixer { channel: c, param: 4, value: self.sends[c] });
         }
+        engine.send(Command::SetMixer { channel: MIXER_CHANNELS, param: 1, value: self.return_level });
         engine.send(Command::SetMixer {
             channel: MIXER_CHANNELS,
             param: 0,
@@ -159,6 +167,16 @@ impl MixerState {
                         });
                     }
 
+                    if widgets::knob_small(ui, &mut self.sends[c], 0.0..=1.0, 0.0, "SEND")
+                        .changed()
+                    {
+                        send.push(Command::SetMixer {
+                            channel: c,
+                            param: 4,
+                            value: self.sends[c],
+                        });
+                    }
+
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
                         if widgets::fader(ui, &mut self.levels[c], FADER_H).changed() {
@@ -234,6 +252,15 @@ impl MixerState {
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new("MASTER").size(10.0).color(theme::ACCENT));
                     ui.add_space(28.0);
+                    if widgets::knob_small(ui, &mut self.return_level, 0.0..=1.0, 0.8, "RETURN")
+                        .changed()
+                    {
+                        send.push(Command::SetMixer {
+                            channel: MIXER_CHANNELS,
+                            param: 1,
+                            value: self.return_level,
+                        });
+                    }
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
                         if widgets::fader(ui, &mut self.master, FADER_H).changed() {

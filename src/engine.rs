@@ -58,7 +58,8 @@ pub enum Command {
         value: f32,
     },
     /// Main Mixer strip control. `channel` MIXER_CHANNELS = master.
-    /// param: 0 level, 1 pan, 2 mute, 3 solo.
+    /// param: 0 level, 1 pan, 2 mute, 3 solo, 4 send. On the master channel
+    /// 0 is the master fader and 1 the return level.
     SetMixer {
         channel: usize,
         param: usize,
@@ -318,6 +319,7 @@ struct AudioState {
     click: ClickVoice,
     strips: [ChannelStrip; MIXER_CHANNELS],
     master_level: Smoothed,
+    return_level: Smoothed,
 }
 
 /// One Main Mixer strip (audio-thread side).
@@ -328,6 +330,7 @@ struct ChannelStrip {
     gate: Smoothed,
     muted: bool,
     soloed: bool,
+    send: f32,
 }
 
 impl ChannelStrip {
@@ -338,6 +341,7 @@ impl ChannelStrip {
             gate: Smoothed::new(1.0),
             muted: false,
             soloed: false,
+            send: 0.0,
         }
     }
 }
@@ -377,6 +381,7 @@ impl AudioState {
             click: ClickVoice::silent(),
             strips: std::array::from_fn(|_| ChannelStrip::new()),
             master_level: Smoothed::new(0.8),
+            return_level: Smoothed::new(0.8),
         }
     }
 
@@ -486,16 +491,21 @@ impl AudioState {
                     value,
                 } => {
                     if channel == MIXER_CHANNELS {
-                        self.master_level.target = value;
+                        match param {
+                            0 => self.master_level.target = value,
+                            1 => self.return_level.target = value,
+                            _ => {}
+                        }
                     } else if let Some(strip) = self.strips.get_mut(channel) {
                         match param {
                             0 => strip.level.target = value,
                             1 => strip.pan.target = value,
                             2 => strip.muted = value >= 0.5,
                             3 => strip.soloed = value >= 0.5,
+                            4 => strip.send = value,
                             _ => {}
                         }
-                        if param >= 2 {
+                        if param == 2 || param == 3 {
                             self.update_gates();
                         }
                     }
@@ -662,6 +672,12 @@ impl AudioState {
                     playing,
                     start_beats: start_beats + offset as f64 * beats_per_sample,
                 };
+                graph.set_send_gains(std::array::from_fn(|c| {
+                    let strip = &self.strips[c];
+                    let (l, r) = crate::graph::strip_gains(strip.level.target, strip.pan.target);
+                    let send = strip.send * strip.gate.target;
+                    [l * send, r * send]
+                }));
                 graph.process(block, &ctx);
                 for (slot, &id) in screen_ids.iter().enumerate() {
                     if id != 0 {
@@ -694,12 +710,18 @@ impl AudioState {
                         let gain = strip.level.next(self.sample_rate)
                             * strip.gate.next(self.sample_rate);
                         let pan = strip.pan.next(self.sample_rate);
-                        let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
-                        let l = inl * gain * angle.cos() * std::f32::consts::SQRT_2;
-                        let r = inr * gain * angle.sin() * std::f32::consts::SQRT_2;
+                        let (gl, gr) = crate::graph::strip_gains(gain, pan);
+                        let l = inl * gl;
+                        let r = inr * gr;
                         channel_peaks[c] = channel_peaks[c].max(l.abs().max(r.abs()));
                         mix[0] += l;
                         mix[1] += r;
+                    }
+                    let returned = self.return_level.next(self.sample_rate);
+                    for (side, out) in mix.iter_mut().enumerate() {
+                        if let Some(buf) = graph.master(crate::graph::RETURN_PORT + side) {
+                            *out += buf[i] * returned;
+                        }
                     }
                     let master = self.master_level.next(self.sample_rate);
                     let frame = (offset + i) * channels;

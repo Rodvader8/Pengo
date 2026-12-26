@@ -679,7 +679,7 @@ impl RackUi {
             &[devices::PortSpec],
             &[devices::PortSpec],
         ) = match id {
-            None => (HARDWARE_ID, &crate::graph::HW_INPUT_SPECS[..], &[][..]),
+            None => (HARDWARE_ID, &crate::graph::HW_INPUT_SPECS[..], &crate::graph::HW_OUTPUT_SPECS[..]),
             Some(id) => {
                 let kind = rack.device(id).expect("device exists").kind;
                 (id, devices::inputs(kind), devices::outputs(kind))

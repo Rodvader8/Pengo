@@ -221,6 +221,8 @@ pub struct ProjectRef<'a> {
     pub mixer_mutes: [bool; MIXER_CHANNELS],
     pub mixer_solos: [bool; MIXER_CHANNELS],
     pub mixer_master: f32,
+    pub mixer_sends: [f32; MIXER_CHANNELS],
+    pub mixer_return: f32,
 }
 
 impl ProjectRef<'_> {
@@ -249,6 +251,14 @@ pub struct Project {
     pub mixer_mutes: [bool; MIXER_CHANNELS],
     pub mixer_solos: [bool; MIXER_CHANNELS],
     pub mixer_master: f32,
+    #[serde(default)]
+    pub mixer_sends: [f32; MIXER_CHANNELS],
+    #[serde(default = "default_return")]
+    pub mixer_return: f32,
+}
+
+fn default_return() -> f32 {
+    0.8
 }
 
 #[cfg(test)]
@@ -399,6 +409,8 @@ mod tests {
             mixer_mutes: [false; MIXER_CHANNELS],
             mixer_solos: [true; MIXER_CHANNELS],
             mixer_master: 0.9,
+            mixer_sends: [0.25; MIXER_CHANNELS],
+            mixer_return: 0.6,
         }
         .save(&path)
         .unwrap();
@@ -416,6 +428,7 @@ mod tests {
         assert_eq!((loaded.time_sig_num, loaded.time_sig_denom), (7, 8));
         assert!(!loaded.click_enabled);
         assert_eq!(loaded.mixer_master, 0.9);
+        assert_eq!((loaded.mixer_sends[7], loaded.mixer_return), (0.25, 0.6));
     }
 }
 

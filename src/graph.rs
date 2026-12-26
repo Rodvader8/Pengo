@@ -8,10 +8,13 @@ pub type DeviceId = u64;
 
 /// The Hardware Interface: the fixed device at the top of the rack. Its
 /// inputs are the Main Mixer channels (8 stereo pairs) summed to the
-/// speakers through the mixer strips.
+/// speakers through the mixer strips, plus a stereo return. Its outputs are
+/// the mixer's send bus: patch them through an effect and back to RETURN.
 pub const HARDWARE_ID: DeviceId = 0;
 pub const MIXER_CHANNELS: usize = 8;
-pub const HW_INPUTS: usize = MIXER_CHANNELS * 2;
+/// First of the two return inputs, after the channel pairs.
+pub const RETURN_PORT: usize = MIXER_CHANNELS * 2;
+pub const HW_INPUTS: usize = RETURN_PORT + 2;
 pub const MAX_BLOCK: usize = 4096;
 
 pub static HW_INPUT_SPECS: [devices::PortSpec; HW_INPUTS] = {
@@ -26,9 +29,54 @@ pub static HW_INPUT_SPECS: [devices::PortSpec; HW_INPUTS] = {
     }
     [
         p!("1 L"), p!("1 R"), p!("2 L"), p!("2 R"), p!("3 L"), p!("3 R"), p!("4 L"), p!("4 R"),
-        p!("5 L"), p!("5 R"), p!("6 L"), p!("6 R"), p!("7 L"), p!("7 R"), p!("8 L"), p!("8 R"),
+        p!("5 L"), p!("5 R"), p!("6 L"), p!("6 R"), p!("7 L"), p!("7 R"), p!("8 L"), p!("8 R"), p!("RETURN L"), p!("RETURN R"),
     ]
 };
+
+pub static HW_OUTPUT_SPECS: [devices::PortSpec; 2] = {
+    use devices::{PortKind, PortSpec};
+    [
+        PortSpec { name: "SEND L", kind: PortKind::Audio },
+        PortSpec { name: "SEND R", kind: PortKind::Audio },
+    ]
+};
+
+/// A mixer strip's left and right gain for a fader level and pan position.
+pub fn strip_gains(level: f32, pan: f32) -> (f32, f32) {
+    let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+    let gain = level * std::f32::consts::SQRT_2;
+    (gain * angle.cos(), gain * angle.sin())
+}
+
+/// The device-to-device ordering the cables imply. A cable from the send bus
+/// means its target runs after everything feeding a mixer channel.
+fn signal_edges(connections: &[Connection]) -> Vec<(DeviceId, DeviceId)> {
+    let mut edges = Vec::new();
+    for c in connections.iter().filter(|c| c.to.device != HARDWARE_ID) {
+        if c.from.device == HARDWARE_ID {
+            let feeders = connections
+                .iter()
+                .filter(|f| f.to.device == HARDWARE_ID && f.to.port < RETURN_PORT);
+            edges.extend(feeders.map(|f| (f.from.device, c.to.device)));
+        } else {
+            edges.push((c.from.device, c.to.device));
+        }
+    }
+    edges
+}
+
+fn has_loop(connections: &[Connection]) -> bool {
+    let mut edges = signal_edges(connections);
+    // Peel off edges whose source nothing feeds; whatever survives is a loop.
+    loop {
+        let before = edges.len();
+        let fed: Vec<DeviceId> = edges.iter().map(|e| e.1).collect();
+        edges.retain(|e| fed.contains(&e.0));
+        if edges.len() == before {
+            return before > 0;
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RackDevice {
@@ -138,6 +186,9 @@ impl Rack {
     }
 
     fn port_kind_out(&self, port: OutPort) -> Option<PortKind> {
+        if port.device == HARDWARE_ID {
+            return HW_OUTPUT_SPECS.get(port.port).map(|s| s.kind);
+        }
         let device = self.device(port.device)?;
         devices::outputs(device.kind).get(port.port).map(|s| s.kind)
     }
@@ -241,11 +292,13 @@ impl Rack {
         if out_kind != in_kind || from.device == to.device {
             return false;
         }
-        if self.would_cycle(from.device, to.device) {
+        let mut next: Vec<Connection> =
+            self.connections.iter().copied().filter(|c| c.to != to).collect();
+        next.push(Connection { from, to });
+        if has_loop(&next) {
             return false;
         }
-        self.connections.retain(|c| c.to != to);
-        self.connections.push(Connection { from, to });
+        self.connections = next;
         true
     }
 
@@ -260,25 +313,6 @@ impl Rack {
         });
     }
 
-    /// True if adding an edge from `from_dev` to `to_dev` would close a loop
-    /// (i.e. `from_dev` is already reachable downstream of `to_dev`).
-    fn would_cycle(&self, from_dev: DeviceId, to_dev: DeviceId) -> bool {
-        let mut stack = vec![to_dev];
-        let mut seen = vec![to_dev];
-        while let Some(dev) = stack.pop() {
-            if dev == from_dev {
-                return true;
-            }
-            for c in &self.connections {
-                if c.from.device == dev && !seen.contains(&c.to.device) {
-                    seen.push(c.to.device);
-                    stack.push(c.to.device);
-                }
-            }
-        }
-        false
-    }
-
     /// Compiles the rack into a processable graph (topological order,
     /// preallocated buffers, fresh DSP initialised from current params).
     /// Sample-using devices resolve their slots through the cache (cached
@@ -290,23 +324,17 @@ impl Rack {
     ) -> Box<CompiledGraph> {
         // Kahn topological sort over real devices.
         let ids: Vec<DeviceId> = self.devices.iter().map(|d| d.id).collect();
+        let edges = signal_edges(&self.connections);
         let mut in_degree: Vec<usize> = ids
             .iter()
-            .map(|&id| {
-                self.connections
-                    .iter()
-                    .filter(|c| c.to.device == id && c.from.device != c.to.device)
-                    .count()
-            })
+            .map(|&id| edges.iter().filter(|e| e.1 == id).count())
             .collect();
         let mut queue: Vec<usize> = (0..ids.len()).filter(|&i| in_degree[i] == 0).collect();
         let mut order: Vec<usize> = Vec::with_capacity(ids.len());
         while let Some(i) = queue.pop() {
             order.push(i);
-            for c in &self.connections {
-                if c.from.device == ids[i]
-                    && let Some(j) = ids.iter().position(|&id| id == c.to.device)
-                {
+            for e in edges.iter().filter(|e| e.0 == ids[i]) {
+                if let Some(j) = ids.iter().position(|&id| id == e.1) {
                     in_degree[j] -= 1;
                     if in_degree[j] == 0 {
                         queue.push(j);
@@ -316,8 +344,11 @@ impl Rack {
         }
 
         // Arena: one buffer per output port, in topo order.
-        let mut arena: Vec<Vec<f32>> = Vec::new();
-        let mut arena_of: Vec<(OutPort, usize)> = Vec::new();
+        // The first two buffers are the send bus.
+        let mut arena: Vec<Vec<f32>> = vec![vec![0.0; MAX_BLOCK]; 2];
+        let mut arena_of: Vec<(OutPort, usize)> = (0..2)
+            .map(|port| (OutPort { device: HARDWARE_ID, port }, port))
+            .collect();
         let mut nodes: Vec<CompiledNode> = Vec::new();
         for &i in &order {
             let device = &self.devices[i];
@@ -406,7 +437,15 @@ impl Rack {
             nodes[p].note_targets = targets;
         }
 
+        // The send bus is mixed just before the first device listening to it.
+        let send_before = nodes
+            .iter()
+            .position(|n| n.in_arena.iter().flatten().any(|&idx| idx < 2));
+
         Box::new(CompiledGraph {
+            send_before,
+            send_gains: [[0.0; 2]; MIXER_CHANNELS],
+            send_ramp_from: None,
             nodes,
             arena,
             master,
@@ -510,12 +549,18 @@ pub struct CompiledGraph {
     arena: Vec<Vec<f32>>,
     master: [Option<usize>; HW_INPUTS],
     notes: Vec<NoteEvent>,
+    send_before: Option<usize>,
+    /// Post-fader send gain per channel, left and right.
+    send_gains: [[f32; 2]; MIXER_CHANNELS],
+    /// Where the last block's gains ended, to ramp from.
+    send_ramp_from: Option<[[f32; 2]; MIXER_CHANNELS]>,
 }
 
 impl CompiledGraph {
     /// Migrate DSP state from the previous graph for devices that survived
     /// the edit (box swap only - RT-safe).
     pub fn adopt_state(&mut self, old: &mut CompiledGraph) {
+        self.send_ramp_from = old.send_ramp_from;
         for node in &mut self.nodes {
             if let Some(prev) = old.nodes.iter_mut().find(|n| {
                 n.id == node.id && n.kind == node.kind && n.revision == node.revision
@@ -540,6 +585,9 @@ impl CompiledGraph {
     /// Renders `frames` (<= MAX_BLOCK) into the arena. RT-safe.
     pub fn process(&mut self, frames: usize, ctx: &ProcessCtx) {
         for i in 0..self.nodes.len() {
+            if self.send_before == Some(i) {
+                self.mix_send(frames);
+            }
             let node = &mut self.nodes[i];
             for (port, src) in node.in_arena.iter().enumerate() {
                 match src {
@@ -590,6 +638,33 @@ impl CompiledGraph {
                 }
             }
         }
+    }
+
+    /// Sets the send levels for the next block (RT-safe).
+    pub fn set_send_gains(&mut self, gains: [[f32; 2]; MIXER_CHANNELS]) {
+        self.send_gains = gains;
+    }
+
+    fn mix_send(&mut self, frames: usize) {
+        let from = self.send_ramp_from.unwrap_or(self.send_gains);
+        for bus in &mut self.arena[..2] {
+            bus[..frames].fill(0.0);
+        }
+        for (channel, (from, to)) in from.iter().zip(self.send_gains).enumerate() {
+            for (side, (&start, end)) in from.iter().zip(to).enumerate() {
+                let Some(src) = self.master[channel * 2 + side] else { continue };
+                if start == 0.0 && end == 0.0 {
+                    continue;
+                }
+                // Sources never live in the two send buffers.
+                let (send, rest) = self.arena.split_at_mut(2);
+                let step = (end - start) / frames as f32;
+                for (i, (out, s)) in send[side][..frames].iter_mut().zip(&rest[src - 2][..frames]).enumerate() {
+                    *out += s * (start + step * (i + 1) as f32);
+                }
+            }
+        }
+        self.send_ramp_from = Some(self.send_gains);
     }
 
     /// Holds this device's SEQ CV/GATE input at `note`'s pitch via
@@ -682,6 +757,51 @@ mod tests {
             restored.devices.iter().find(|d| d.id == id).unwrap().display_name(),
             "Lead Wobble"
         );
+    }
+
+    fn send_rack() -> (Rack, DeviceId, DeviceId) {
+        let mut rack = Rack::new();
+        let synth = rack.add_device(DeviceKind::Synth);
+        let delay = rack.add_device(DeviceKind::Delay);
+        rack.connections.retain(|c| c.from.device != delay);
+        for side in 0..2 {
+            let send = OutPort { device: HARDWARE_ID, port: side };
+            assert!(rack.connect(send, InPort { device: delay, port: side }));
+            let back = InPort { device: HARDWARE_ID, port: RETURN_PORT + side };
+            assert!(rack.connect(OutPort { device: delay, port: side }, back));
+        }
+        (rack, synth, delay)
+    }
+
+    #[test]
+    fn send_bus_feeds_an_effect_and_comes_back_on_the_return() {
+        let (rack, synth, _) = send_rack();
+        for (level, heard) in [(0.0, false), (1.0, true)] {
+            let mut graph = rack.compile(44100.0, &mut SampleCache::default());
+            let mut gains = [[0.0; 2]; MIXER_CHANNELS];
+            gains[0] = [level; 2];
+            graph.set_send_gains(gains);
+            graph.nodes.iter_mut().find(|n| n.id == synth).unwrap().dsp.note_on(60, 1.0);
+            let mut returned = false;
+            // Long enough for the delay's first repeat.
+            for _ in 0..200 {
+                graph.process(512, &ctx());
+                returned |= any_nonzero(&graph.master(RETURN_PORT).unwrap()[..512]);
+            }
+            assert_eq!(returned, heard, "send level {level}");
+        }
+    }
+
+    #[test]
+    fn a_send_effect_cannot_feed_a_mixer_channel() {
+        let (mut rack, synth, delay) = send_rack();
+        let out = OutPort { device: delay, port: 0 };
+        // Into a channel it would feed itself through the send bus.
+        assert!(!rack.connect(out, InPort { device: HARDWARE_ID, port: 4 }));
+        // Nor can the send go straight to the return, or into a source of it.
+        let send = OutPort { device: HARDWARE_ID, port: 0 };
+        assert!(!rack.connect(send, InPort { device: HARDWARE_ID, port: RETURN_PORT }));
+        assert_eq!(rack.connections.iter().filter(|c| c.from.device == synth).count(), 2);
     }
 
     fn synth_graph() -> (CompiledGraph, DeviceId) {
