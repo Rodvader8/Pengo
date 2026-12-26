@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "kind": "LineMixer",
+  "name": "Wide Spread",
+  "category": "Stereo",
+  "description": "Channels alternate left and right, further out down the row.",
+  "params": [
+    0.7,
+    -0.2,
+    0.0,
+    0.7,
+    0.2,
+    0.0,
+    0.7,
+    -0.5,
+    0.0,
+    0.7,
+    0.5,
+    0.0,
+    0.7,
+    -0.8,
+    0.0,
+    0.7,
+    0.8,
+    0.0,
+    0.8
+  ],
+  "samples": [],
+  "plugin_state": null
+}

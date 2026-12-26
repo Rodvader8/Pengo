@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "kind": "LineMixer",
+  "name": "Level Start",
+  "category": "Balance",
+  "description": "Every channel at unity, centred.",
+  "params": [
+    0.8,
+    0.0,
+    0.0,
+    0.8,
+    0.0,
+    0.0,
+    0.8,
+    0.0,
+    0.0,
+    0.8,
+    0.0,
+    0.0,
+    0.8,
+    0.0,
+    0.0,
+    0.8,
+    0.0,
+    0.0,
+    0.8
+  ],
+  "samples": [],
+  "plugin_state": null
+}

@@ -486,6 +486,10 @@ mod tests {
             (Pulsar, 4),
             (ToneGen, 3),
             (GainTool, 3),
+            (LineMixer, 3),
+            (LineMixer12, 3),
+            (AudioTrack, 3),
+            (Combinator, 3),
         ] {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("presets")

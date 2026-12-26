@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "kind": "AudioTrack",
+  "name": "Second Input",
+  "category": "Input",
+  "description": "Records input 2.",
+  "params": [
+    1.0,
+    1.0,
+    0.0
+  ],
+  "samples": [],
+  "plugin_state": null
+}

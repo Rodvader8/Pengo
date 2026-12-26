@@ -1,0 +1,248 @@
+{
+  "version": 1,
+  "kind": "Combinator",
+  "name": "Drum Bus",
+  "category": "Drums",
+  "description": "A boom bap beat through a compressor and EQ.",
+  "params": [
+    0.5,
+    0.35,
+    0.6,
+    0.55
+  ],
+  "samples": [],
+  "plugin_state": null,
+  "combi": {
+    "cables": [
+      {
+        "from": {
+          "device": 2,
+          "port": 0
+        },
+        "to": {
+          "device": 3,
+          "port": 0
+        }
+      },
+      {
+        "from": {
+          "device": 2,
+          "port": 1
+        },
+        "to": {
+          "device": 3,
+          "port": 1
+        }
+      },
+      {
+        "from": {
+          "device": 3,
+          "port": 0
+        },
+        "to": {
+          "device": 4,
+          "port": 0
+        }
+      },
+      {
+        "from": {
+          "device": 3,
+          "port": 1
+        },
+        "to": {
+          "device": 4,
+          "port": 1
+        }
+      }
+    ],
+    "members": [
+      {
+        "collapsed": false,
+        "combi": null,
+        "custom_name": null,
+        "id": 2,
+        "kind": "DrumMachine",
+        "params": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          1.0,
+          0.0,
+          1.0,
+          0.0,
+          1.0,
+          0.0,
+          1.0,
+          0.0,
+          1.0,
+          0.0,
+          1.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.9,
+          0.8,
+          0.6,
+          0.8
+        ],
+        "patch_dirty": false,
+        "patch_name": null,
+        "plugin_state": null,
+        "samples": []
+      },
+      {
+        "collapsed": false,
+        "combi": null,
+        "custom_name": null,
+        "id": 3,
+        "kind": "Compressor",
+        "params": [
+          -15.0,
+          4.0,
+          10.0,
+          200.0,
+          3.1499999,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "patch_dirty": false,
+        "patch_name": null,
+        "plugin_state": null,
+        "samples": []
+      },
+      {
+        "collapsed": false,
+        "combi": null,
+        "custom_name": null,
+        "id": 4,
+        "kind": "Eq2",
+        "params": [
+          250.0,
+          1.8000002,
+          3000.0,
+          0.9000006,
+          0.9,
+          0.9,
+          80.0,
+          0.0,
+          0.9,
+          8000.0,
+          0.0,
+          0.9
+        ],
+        "patch_dirty": false,
+        "patch_name": null,
+        "plugin_state": null,
+        "samples": []
+      }
+    ],
+    "mixed": [
+      {
+        "from": {
+          "device": 4,
+          "port": 0
+        },
+        "to": {
+          "device": 0,
+          "port": 0
+        }
+      },
+      {
+        "from": {
+          "device": 4,
+          "port": 1
+        },
+        "to": {
+          "device": 0,
+          "port": 1
+        }
+      }
+    ],
+    "routes": [
+      {
+        "device": 3,
+        "label": "SQUEEZE",
+        "log": false,
+        "max": -30.0,
+        "min": 0.0,
+        "param": 0,
+        "rotary": 0
+      },
+      {
+        "device": 3,
+        "label": "MAKEUP",
+        "log": false,
+        "max": 9.0,
+        "min": 0.0,
+        "param": 4,
+        "rotary": 1
+      },
+      {
+        "device": 4,
+        "label": "LOW",
+        "log": false,
+        "max": 9.0,
+        "min": -9.0,
+        "param": 1,
+        "rotary": 2
+      },
+      {
+        "device": 4,
+        "label": "HIGH",
+        "log": false,
+        "max": 9.0,
+        "min": -9.0,
+        "param": 3,
+        "rotary": 3
+      }
+    ]
+  }
+}

@@ -1361,6 +1361,29 @@ mod combinator_tests {
     }
 
     #[test]
+    fn every_shipped_combinator_patch_builds_and_sounds() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("presets/combinator");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let patch = crate::project::load_patch(&path).unwrap();
+            let (members, cables, routes) = patch
+                .combi
+                .as_ref()
+                .map(|c| (c.members.len(), c.cables.len() + c.mixed.len(), c.routes.len()))
+                .unwrap();
+            let mut rack = Rack::new();
+            let combi = rack.add_device(DeviceKind::Combinator);
+            crate::project::apply_patch_in(&mut rack, combi, patch).unwrap();
+            let built = rack.device(combi).unwrap().combi.clone().unwrap();
+            assert_eq!((built.members.len(), rack.connections.len(), built.routes.len()), (members, cables, routes), "{path:?}");
+            let mut graph = rack.compile(44100.0, &mut SampleCache::default());
+            // A kick drum's key as well as an ordinary note.
+            node(&mut graph, combi).dsp.note_on(36, 1.0);
+            assert!(heard(&mut graph), "{path:?} made no sound");
+        }
+    }
+
+    #[test]
     fn keys_and_clips_reach_the_members() {
         let (rack, combi, _) = combi_with_synth();
         let mut graph = rack.compile(44100.0, &mut SampleCache::default());

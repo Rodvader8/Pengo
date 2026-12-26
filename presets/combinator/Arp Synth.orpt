@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "kind": "Combinator",
+  "name": "Arp Synth",
+  "category": "Instrument",
+  "description": "Hold a chord: an arpeggiator plays a synth in a reverb.",
+  "params": [
+    0.55,
+    0.3,
+    0.5,
+    0.4
+  ],
+  "samples": [],
+  "plugin_state": null,
+  "combi": {
+    "cables": [
+      {
+        "from": {
+          "device": 2,
+          "port": 0
+        },
+        "to": {
+          "device": 3,
+          "port": 0
+        }
+      },
+      {
+        "from": {
+          "device": 2,
+          "port": 1
+        },
+        "to": {
+          "device": 3,
+          "port": 1
+        }
+      },
+      {
+        "from": {
+          "device": 3,
+          "port": 0
+        },
+        "to": {
+          "device": 4,
+          "port": 0
+        }
+      },
+      {
+        "from": {
+          "device": 3,
+          "port": 1
+        },
+        "to": {
+          "device": 4,
+          "port": 1
+        }
+      }
+    ],
+    "members": [
+      {
+        "collapsed": false,
+        "combi": null,
+        "custom_name": null,
+        "id": 2,
+        "kind": "Arpeggiator",
+        "params": [
+          0.0,
+          3.0,
+          1.0,
+          0.49999997,
+          0.0
+        ],
+        "patch_dirty": false,
+        "patch_name": null,
+        "plugin_state": null,
+        "samples": []
+      },
+      {
+        "collapsed": false,
+        "combi": null,
+        "custom_name": null,
+        "id": 3,
+        "kind": "Synth",
+        "params": [
+          0.0,
+          1719.7429,
+          0.24000001,
+          0.35,
+          0.005,
+          0.22,
+          0.003,
+          0.25,
+          0.3,
+          0.18,
+          0.7,
+          0.0,
+          0.0,
+          0.15,
+          0.18,
+          0.0,
+          0.001,
+          0.25,
+          0.0,
+          0.0,
+          5.0,
+          0.35,
+          4.0,
+          0.0,
+          0.0,
+          0.15,
+          0.25,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "patch_dirty": false,
+        "patch_name": null,
+        "plugin_state": null,
+        "samples": []
+      },
+      {
+        "collapsed": false,
+        "combi": null,
+        "custom_name": null,
+        "id": 4,
+        "kind": "Reverb",
+        "params": [
+          0.5,
+          0.4,
+          0.24000001,
+          0.0,
+          1.0,
+          16000.0
+        ],
+        "patch_dirty": false,
+        "patch_name": null,
+        "plugin_state": null,
+        "samples": []
+      }
+    ],
+    "mixed": [
+      {
+        "from": {
+          "device": 4,
+          "port": 0
+        },
+        "to": {
+          "device": 0,
+          "port": 0
+        }
+      },
+      {
+        "from": {
+          "device": 4,
+          "port": 1
+        },
+        "to": {
+          "device": 0,
+          "port": 1
+        }
+      }
+    ],
+    "routes": [
+      {
+        "device": 3,
+        "label": "CUTOFF",
+        "log": true,
+        "max": 10000.0,
+        "min": 200.0,
+        "param": 1,
+        "rotary": 0
+      },
+      {
+        "device": 3,
+        "label": "RESONANCE",
+        "log": false,
+        "max": 0.8,
+        "min": 0.0,
+        "param": 2,
+        "rotary": 1
+      },
+      {
+        "device": 2,
+        "label": "GATE",
+        "log": false,
+        "max": 0.9,
+        "min": 0.1,
+        "param": 3,
+        "rotary": 2
+      },
+      {
+        "device": 4,
+        "label": "REVERB",
+        "log": false,
+        "max": 0.6,
+        "min": 0.0,
+        "param": 2,
+        "rotary": 3
+      }
+    ]
+  }
+}

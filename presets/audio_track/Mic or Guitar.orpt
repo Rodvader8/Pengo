@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "kind": "AudioTrack",
+  "name": "Mic or Guitar",
+  "category": "Input",
+  "description": "Records input 1.",
+  "params": [
+    1.0,
+    0.0,
+    0.0
+  ],
+  "samples": [],
+  "plugin_state": null
+}

@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "kind": "Combinator",
+  "name": "Echo Synth",
+  "category": "Instrument",
+  "description": "Poly Synth into a delay.",
+  "params": [
+    0.6,
+    0.4,
+    0.45,
+    0.4
+  ],
+  "samples": [],
+  "plugin_state": null,
+  "combi": {
+    "cables": [
+      {
+        "from": {
+          "device": 2,
+          "port": 0
+        },
+        "to": {
+          "device": 3,
+          "port": 0
+        }
+      },
+      {
+        "from": {
+          "device": 2,
+          "port": 1
+        },
+        "to": {
+          "device": 3,
+          "port": 1
+        }
+      }
+    ],
+    "members": [
+      {
+        "collapsed": false,
+        "combi": null,
+        "custom_name": null,
+        "id": 2,
+        "kind": "Synth",
+        "params": [
+          0.0,
+          2333.0325,
+          0.18,
+          0.35,
+          0.005,
+          0.22,
+          0.003,
+          0.25,
+          0.75,
+          0.21867242,
+          0.7,
+          0.0,
+          0.0,
+          0.15,
+          0.18,
+          0.0,
+          0.001,
+          0.25,
+          0.0,
+          0.0,
+          5.0,
+          0.35,
+          4.0,
+          0.0,
+          0.0,
+          0.15,
+          0.25,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "patch_dirty": false,
+        "patch_name": null,
+        "plugin_state": null,
+        "samples": []
+      },
+      {
+        "collapsed": false,
+        "combi": null,
+        "custom_name": null,
+        "id": 3,
+        "kind": "Delay",
+        "params": [
+          300.0,
+          0.35999998,
+          0.27,
+          0.0,
+          1.0,
+          1.0,
+          16000.0
+        ],
+        "patch_dirty": false,
+        "patch_name": null,
+        "plugin_state": null,
+        "samples": []
+      }
+    ],
+    "mixed": [
+      {
+        "from": {
+          "device": 3,
+          "port": 0
+        },
+        "to": {
+          "device": 0,
+          "port": 0
+        }
+      },
+      {
+        "from": {
+          "device": 3,
+          "port": 1
+        },
+        "to": {
+          "device": 0,
+          "port": 1
+        }
+      }
+    ],
+    "routes": [
+      {
+        "device": 2,
+        "label": "CUTOFF",
+        "log": true,
+        "max": 12000.0,
+        "min": 200.0,
+        "param": 1,
+        "rotary": 0
+      },
+      {
+        "device": 2,
+        "label": "RELEASE",
+        "log": true,
+        "max": 2.0,
+        "min": 0.05,
+        "param": 9,
+        "rotary": 1
+      },
+      {
+        "device": 3,
+        "label": "ECHO",
+        "log": false,
+        "max": 0.6,
+        "min": 0.0,
+        "param": 2,
+        "rotary": 2
+      },
+      {
+        "device": 3,
+        "label": "REPEATS",
+        "log": false,
+        "max": 0.75,
+        "min": 0.1,
+        "param": 1,
+        "rotary": 3
+      }
+    ]
+  }
+}

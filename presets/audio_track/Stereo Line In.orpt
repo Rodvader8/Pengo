@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "kind": "AudioTrack",
+  "name": "Stereo Line In",
+  "category": "Input",
+  "description": "Records inputs 1 and 2 as a stereo pair.",
+  "params": [
+    1.0,
+    2.0,
+    0.0
+  ],
+  "samples": [],
+  "plugin_state": null
+}
