@@ -1,10 +1,10 @@
 use super::rex::{self, Wsola};
 use super::{PortKind, PortSpec, Smoothed, Svf, cv_to_note, sample_slot_button};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx, peak};
 use crate::sample::{SampleCache, SampleData};
 use crate::widgets;
 use egui::{RichText, Ui};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // Dr. Octo Rex: 8 independent REX loops in one device, one ACTIVE loop
@@ -62,12 +62,15 @@ pub fn front_ui(
     params: &mut [f32],
     samples: &mut [Option<PathBuf>],
     cache: &mut SampleCache,
+    live: &Meters,
     ui: &mut Ui,
     changes: &mut Vec<(usize, f32)>,
 ) -> bool {
     let mut samples_changed = false;
     let active = (params[P_ACTIVE].round() as usize).min(LOOPS - 1);
 
+    // The active loop's slice positions (0..1) for the big screen.
+    let mut marks = Vec::new();
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
@@ -96,6 +99,7 @@ pub fn front_ui(
                     }
                     let markers = rex::detect_slices(&data, params[active * 2]);
                     slice_count = markers.len();
+                    marks.extend(markers.iter().map(|&m| m as f32 / ch.len().max(1) as f32));
                     for &m in &markers {
                         let x = rect.left() + (m as f32 / ch.len().max(1) as f32) * rect.width();
                         painter.line_segment(
@@ -165,6 +169,8 @@ pub fn front_ui(
             if widgets::knob(ui, &mut params[P_LEVEL], 0.0..=1.0, 0.8, false, "LEVEL").changed() {
                 changes.push((P_LEVEL, params[P_LEVEL]));
             }
+            ui.add_space(8.0);
+            screen(samples[active].as_deref(), &marks, live[0], live[1 + active], cache, ui);
         });
 
         widgets::divider_h(ui, ui.available_width());
@@ -216,11 +222,52 @@ pub fn front_ui(
                         if widgets::knob_small(ui, &mut params[level_idx], 0.0..=1.0, 1.0, "LVL").changed() {
                             changes.push((level_idx, params[level_idx]));
                         }
+                        ui.add_space(8.0);
+                        lane(slot.as_deref(), live[1 + i], cache, ui);
                     });
                 }
             });
     });
     samples_changed
+}
+
+/// The active loop with its slices and play position, and the output meter.
+fn screen(path: Option<&Path>, marks: &[f32], level: f32, pos: f32, cache: &mut SampleCache, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 160.0, 460.0, 72.0) else {
+        return;
+    };
+    let bar = egui::Rect::from_min_max(egui::pos2(area.right() - 8.0, area.top()), area.right_bottom());
+    widgets::screen_bar(&painter, bar, widgets::level_norm(level), false);
+    let plot = egui::Rect::from_min_max(area.left_top(), egui::pos2(bar.left() - 6.0, area.bottom()));
+    if let Some(path) = path
+        && let Some(data) = cache.get_or_load(path)
+    {
+        widgets::screen_wave(&painter, plot, &data.channels[0]);
+        for &frac in marks {
+            let x = plot.left() + frac * plot.width();
+            painter.vline(x, plot.y_range(), egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.5)));
+        }
+        if pos > 0.0 {
+            widgets::screen_playhead(&painter, plot, pos);
+        }
+    } else {
+        widgets::screen_text(&painter, plot.center(), egui::Align2::CENTER_CENTER, "NO LOOP");
+    }
+}
+
+/// One loop's strip: its waveform, lit and tracked while it plays.
+fn lane(path: Option<&Path>, pos: f32, cache: &mut SampleCache, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 120.0, 620.0, 24.0) else {
+        return;
+    };
+    if let Some(path) = path
+        && let Some(data) = cache.get_or_load(path)
+    {
+        widgets::screen_wave(&painter, area, &data.channels[0]);
+        if pos > 0.0 {
+            widgets::screen_playhead(&painter, area, pos);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -294,6 +341,7 @@ pub struct Dsp {
     master_level: Smoothed,
     seq_gate_on: bool,
     seq_gate_note: u8,
+    peak: f32,
 }
 
 impl Dsp {
@@ -312,6 +360,7 @@ impl Dsp {
             master_level: Smoothed::new(p[P_LEVEL]),
             seq_gate_on: false,
             seq_gate_note: 0,
+            peak: 0.0,
         }
     }
 
@@ -321,6 +370,26 @@ impl Dsp {
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        m[0] = self.peak;
+        for (i, (slot, out)) in self.loops.iter().zip(&mut m[1..]).enumerate() {
+            let Some(sample) = &slot.sample else {
+                continue;
+            };
+            let pos = if slot.loop_active {
+                Some(if slot.loop_using_wsola { slot.wsola.position() } else { slot.loop_pos })
+            } else {
+                let slices = self.voices.iter().filter(|v| v.active && v.loop_idx == i);
+                slices.max_by_key(|v| v.age).map(|v| v.pos)
+            };
+            if let Some(pos) = pos {
+                *out = (pos / sample.frames().max(1) as f64).min(1.0) as f32;
+            }
+        }
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         let Some(slot) = self.params.get_mut(index) else {
             return;
@@ -503,6 +572,7 @@ impl DeviceDsp for Dsp {
             left[0][i] *= level;
             right[0][i] *= level;
         }
+        self.peak = peak(&left[0][..frames]).max(peak(&right[0][..frames]));
     }
 }
 

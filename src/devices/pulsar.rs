@@ -1,5 +1,5 @@
 use super::{Noise, PortKind, PortSpec};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx};
 use crate::widgets;
 use egui::{RichText, Ui};
 
@@ -69,12 +69,51 @@ fn lfo_ui(params: &mut [f32], base: usize, label: &str, ui: &mut Ui, changes: &m
     });
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     ui.horizontal_centered(|ui| {
         lfo_ui(params, LFO_BASE[0], "LFO 1", ui, changes);
         widgets::divider_v(ui, 62.0);
         lfo_ui(params, LFO_BASE[1], "LFO 2", ui, changes);
+        ui.add_space(8.0);
+        screen(params, live, ui);
     });
+}
+
+/// One cycle of each LFO's shape at its depth, with a dot riding it.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 180.0, 360.0, 100.0) else {
+        return;
+    };
+    let width = (area.width() - 10.0) / 2.0;
+    for (lfo, &base) in LFO_BASE.iter().enumerate() {
+        let min = area.min + egui::vec2(lfo as f32 * (width + 10.0), 0.0);
+        let plot = egui::Rect::from_min_max(min + egui::vec2(0.0, 14.0), egui::pos2(min.x + width, area.bottom()));
+        let wave = params[base].round() as usize;
+        let depth = params[base + 4];
+        let y = |v: f32| plot.center().y - v * plot.height() / 2.0;
+        painter.hline(plot.x_range(), y(0.0), egui::Stroke::new(1.0, crate::theme::LCD_TEXT.gamma_multiply(0.2)));
+        let (phase, value) = (live[lfo], live[2 + lfo]);
+        // Random has no fixed cycle, so it shows the value it's holding.
+        let points = (0..=plot.width() as usize)
+            .map(|x| {
+                let v = if wave == 3 { value } else { shape(wave, x as f64 / plot.width() as f64) * depth };
+                egui::pos2(plot.left() + x as f32, y(v))
+            })
+            .collect();
+        widgets::screen_trace(&painter, points, crate::theme::LCD_TEXT);
+        painter.circle_filled(egui::pos2(plot.left() + phase * plot.width(), y(value)), 3.5, crate::theme::ACCENT);
+        let text = format!("LFO {}", lfo + 1);
+        widgets::screen_text(&painter, min, egui::Align2::LEFT_TOP, &text);
+    }
+}
+
+/// Sine, triangle or square at `phase` 0..1, range -1..1.
+fn shape(wave: usize, phase: f64) -> f32 {
+    match wave {
+        1 => (1.0 - 4.0 * (phase - 0.5).abs()) as f32,
+        2 => if phase < 0.5 { 1.0 } else { -1.0 },
+        _ => (phase * std::f64::consts::TAU).sin() as f32,
+    }
 }
 
 struct LfoDsp {
@@ -89,12 +128,7 @@ impl LfoDsp {
     }
 
     fn next(&mut self, wave: usize, hz: f64, sample_rate: f64) -> f32 {
-        let v = match wave {
-            1 => (1.0 - 4.0 * (self.phase - 0.5).abs()) as f32, // triangle, -1..1
-            2 => if self.phase < 0.5 { 1.0 } else { -1.0 },
-            3 => self.sh_value,
-            _ => (self.phase * std::f64::consts::TAU).sin() as f32,
-        };
+        let v = if wave == 3 { self.sh_value } else { shape(wave, self.phase) };
         self.phase += hz / sample_rate;
         if self.phase >= 1.0 {
             self.phase -= 1.0;
@@ -107,6 +141,7 @@ impl LfoDsp {
 pub struct Dsp {
     params: [f32; 10],
     lfos: [LfoDsp; 2],
+    values: [f32; 2],
 }
 
 impl Dsp {
@@ -118,11 +153,21 @@ impl Dsp {
         Self {
             params: p,
             lfos: [LfoDsp::new(), LfoDsp::new()],
+            values: [0.0; 2],
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        for (i, lfo) in self.lfos.iter().enumerate() {
+            m[i] = lfo.phase as f32;
+            m[2 + i] = self.values[i];
+        }
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index < 10 {
             self.params[index] = value;
@@ -153,6 +198,7 @@ impl DeviceDsp for Dsp {
                     self.params[base + 1] as f64
                 };
                 *out = self.lfos[out_ch].next(wave, hz, ctx.sample_rate) * depth;
+                self.values[out_ch] = *out;
             }
         }
     }

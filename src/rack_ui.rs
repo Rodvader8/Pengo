@@ -1,3 +1,4 @@
+use crate::graph::Meters;
 use crate::devices::{self, DeviceKind, PortKind};
 use crate::engine::EngineHandle;
 use crate::graph::{DeviceId, HARDWARE_ID, InPort, OutPort, Rack};
@@ -41,6 +42,8 @@ pub struct RackUi {
     hw_meter: [f32; 2],
     /// Same ballistics, per Line Mixer 6:2/12:2 device id in the rack.
     mixer_meters: HashMap<DeviceId, [f32; 2]>,
+    /// Smoothed live readings for faceplate screens.
+    screen_meters: HashMap<DeviceId, Meters>,
     /// Open while browsing a device's `presets/<slug>/` folder (right-click
     /// a faceplate -> Browse Presets...); `None` otherwise.
     preset_browser: Option<PresetBrowser>,
@@ -116,6 +119,26 @@ impl RackUi {
                     entry[1] = r.max(entry[1] * 0.92);
                 }
             }
+            // Keep animating while anything is still sounding, decaying or
+            // moving.
+            let mut animating = false;
+            for device in &rack.devices {
+                let fresh = engine.screen_meters(device.id);
+                let held = self.screen_meters.entry(device.id).or_default();
+                for (i, (held, value)) in held.iter_mut().zip(fresh).enumerate() {
+                    if devices::is_raw_meter(device.kind, i) {
+                        animating |= *held != value;
+                        *held = value;
+                    } else {
+                        *held = value.max(*held * 0.92);
+                        animating |= *held > 0.001;
+                    }
+                }
+            }
+            self.screen_meters.retain(|id, _| rack.devices.iter().any(|d| d.id == *id));
+            if animating {
+                ui.ctx().request_repaint();
+            }
             self.mixer_meters.retain(|id, _| rack.devices.iter().any(|d| d.id == *id));
         }
 
@@ -174,6 +197,12 @@ impl RackUi {
                 for &kind in devices::ALL_KINDS {
                     if ui.button(devices::name(kind)).clicked() {
                         let id = rack.add_device(kind);
+                        // A new Arpeggiator plays into the instrument you were on.
+                        if kind == DeviceKind::Arpeggiator
+                            && let Some(target) = self.selected
+                        {
+                            rack.cable_player(id, target);
+                        }
                         if devices::playable(kind) {
                             self.selected = Some(id);
                         }
@@ -632,7 +661,8 @@ impl RackUi {
             self.rear_content(&mut child, rack, id, out);
         } else if !collapsed {
             let logo = self.logo.as_ref().map(|t| t.id());
-            front_content(&mut child, rack, id, cache, logo, out);
+            let live = id.and_then(|id| self.screen_meters.get(&id)).copied().unwrap_or_default();
+            front_content(&mut child, rack, id, cache, &live, logo, out);
         }
         deleted
     }
@@ -850,6 +880,7 @@ fn front_content(
     rack: &mut Rack,
     id: Option<DeviceId>,
     cache: &mut SampleCache,
+    live: &Meters,
     logo: Option<egui::TextureId>,
     out: &mut RackOutput,
 ) {
@@ -903,6 +934,7 @@ fn front_content(
                 &mut device.params,
                 &mut device.samples,
                 cache,
+                live,
                 ui,
             );
             for (param, value) in changes {

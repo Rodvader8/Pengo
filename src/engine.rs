@@ -1,5 +1,5 @@
-use crate::devices::{DeviceKind, Smoothed};
-use crate::graph::{CompiledGraph, DeviceId, MAX_BLOCK, MIXER_CHANNELS, ProcessCtx};
+use crate::devices::{self, DeviceKind, Smoothed};
+use crate::graph::{CompiledGraph, DeviceId, MAX_BLOCK, METERS, Meters, MIXER_CHANNELS, ProcessCtx};
 use crate::song::CompiledSong;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::Arc;
@@ -60,7 +60,12 @@ pub enum Command {
 /// many of one Line Mixer kind just won't meter the extras).
 pub const LINE_MIXER_METER_POOL: usize = 4;
 
+/// Same idea for every device's faceplate screen.
+pub const SCREEN_METER_POOL: usize = 64;
+
 pub struct Shared {
+    screen_ids: [AtomicU64; SCREEN_METER_POOL],
+    screen_meters: [[AtomicU32; METERS]; SCREEN_METER_POOL],
     playing: AtomicBool,
     position_bits: AtomicU64,
     /// Post-strip peak per mixer channel (f32 bits), for the UI meters.
@@ -131,6 +136,13 @@ impl EngineHandle {
     /// Stereo output peak of a specific Line Mixer 6:2 device, for its
     /// faceplate meter - 0.0 if it's not currently tracked (beyond the
     /// `LINE_MIXER_METER_POOL` cap, or not actually a Line Mixer 6:2).
+    pub fn screen_meters(&self, id: DeviceId) -> Meters {
+        match self.shared.screen_ids.iter().position(|slot| slot.load(Ordering::Relaxed) == id) {
+            Some(n) => std::array::from_fn(|i| f32::from_bits(self.shared.screen_meters[n][i].load(Ordering::Relaxed))),
+            None => [0.0; METERS],
+        }
+    }
+
     pub fn mixer6_peak(&self, id: DeviceId, side: usize) -> f32 {
         find_meter(&self.shared.mixer6_ids, &self.shared.mixer6_peaks, id, side)
     }
@@ -182,6 +194,8 @@ pub fn start() -> Result<(Engine, EngineHandle), String> {
         position_bits: AtomicU64::new(0.0f64.to_bits()),
         channel_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
         master_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
+        screen_ids: std::array::from_fn(|_| AtomicU64::new(0)),
+        screen_meters: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
         mixer6_ids: std::array::from_fn(|_| AtomicU64::new(0)),
         mixer6_peaks: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
         mixer12_ids: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -597,7 +611,16 @@ impl AudioState {
         let mut mixer6_peaks = [[0.0f32; 2]; LINE_MIXER_METER_POOL];
         let mut mixer12_ids = [0 as DeviceId; LINE_MIXER_METER_POOL];
         let mut mixer12_peaks = [[0.0f32; 2]; LINE_MIXER_METER_POOL];
+        let mut screen_ids = [0 as DeviceId; SCREEN_METER_POOL];
+        let mut screen_meters = [[0.0f32; METERS]; SCREEN_METER_POOL];
+        let mut screen_kinds = [None::<DeviceKind>; SCREEN_METER_POOL];
         if let Some(graph) = &mut self.graph {
+            for ((slot, kind), node) in
+                screen_ids.iter_mut().zip(screen_kinds.iter_mut()).zip(graph.nodes.iter())
+            {
+                *slot = node.id;
+                *kind = Some(node.kind);
+            }
             // Topology (hence which Line Mixer ids exist and their meter
             // slot) is fixed for the whole callback - `self.graph` only
             // changes between callbacks (see the swap-in loop above).
@@ -619,6 +642,15 @@ impl AudioState {
                     start_beats: start_beats + offset as f64 * beats_per_sample,
                 };
                 graph.process(block, &ctx);
+                for (slot, &id) in screen_ids.iter().enumerate() {
+                    if id != 0 {
+                        let fresh = graph.device_meters(id);
+                        for (i, (held, value)) in screen_meters[slot].iter_mut().zip(fresh).enumerate() {
+                            let raw = screen_kinds[slot].is_some_and(|k| devices::is_raw_meter(k, i));
+                            *held = if raw { value } else { held.max(value) };
+                        }
+                    }
+                }
 
                 for (slot, &id) in mixer6_ids.iter().enumerate() {
                     if id != 0 && let Some((l, r)) = graph.device_output_peak(id) {
@@ -669,6 +701,12 @@ impl AudioState {
         }
         for (side, peak) in master_peaks.iter().enumerate() {
             self.shared.master_peaks[side].store(peak.to_bits(), Ordering::Relaxed);
+        }
+        for (n, meters) in screen_meters.iter().enumerate() {
+            self.shared.screen_ids[n].store(screen_ids[n], Ordering::Relaxed);
+            for (held, value) in self.shared.screen_meters[n].iter().zip(meters) {
+                held.store(value.to_bits(), Ordering::Relaxed);
+            }
         }
         for (n, peaks) in mixer6_peaks.iter().enumerate() {
             self.shared.mixer6_ids[n].store(mixer6_ids[n], Ordering::Relaxed);

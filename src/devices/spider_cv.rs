@@ -1,4 +1,5 @@
 use super::{PortKind, PortSpec};
+use crate::widgets;
 
 // Spider CV Merger & Splitter: pure CV routing utility, no processing and
 // no params - like the real hardware, it's just wiring. 2 MERGE sections
@@ -8,7 +9,7 @@ use super::{PortKind, PortSpec};
 // Inputs:  0-3 MERGE A in 1-4, 4 SPLIT A in, 5-8 MERGE B in 1-4, 9 SPLIT B in
 // Outputs: 0 MERGE A out, 1-4 SPLIT A out 1-4, 5 MERGE B out, 6-9 SPLIT B out 1-4
 
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx, peak};
 
 const fn cv(name: &'static str) -> PortSpec {
     PortSpec { name, kind: PortKind::Cv }
@@ -32,9 +33,10 @@ pub fn default_params() -> Vec<f32> {
     Vec::new()
 }
 
-pub fn front_ui(ui: &mut egui::Ui) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(6.0);
+pub fn front_ui(live: &Meters, ui: &mut egui::Ui) {
+    ui.horizontal_centered(|ui| {
+        ui.vertical(|ui| {
+        ui.add_space(12.0);
         ui.label(
             egui::RichText::new("MERGE A/B - sum 4 CV inputs into 1")
                 .size(10.0)
@@ -45,18 +47,45 @@ pub fn front_ui(ui: &mut egui::Ui) {
                 .size(10.0)
                 .color(crate::theme::TEXT_DIM),
         );
+        });
+        ui.add_space(16.0);
+        screen(live, ui);
     });
 }
 
-pub struct Dsp;
+/// How much CV is flowing through each of the four sections.
+fn screen(live: &Meters, ui: &mut egui::Ui) {
+    let height = ui.available_height().min(54.0);
+    let Some((painter, area)) = widgets::screen_fit(ui, 240.0, 420.0, height) else {
+        return;
+    };
+    let cell = egui::vec2((area.width() - 12.0) / 2.0, (area.height() - 4.0) / 2.0);
+    for (i, name) in ["MERGE A", "SPLIT A", "MERGE B", "SPLIT B"].into_iter().enumerate() {
+        let min = area.min + egui::vec2((i / 2) as f32 * (cell.x + 12.0), (i % 2) as f32 * (cell.y + 4.0));
+        widgets::screen_text(&painter, min + egui::vec2(0.0, cell.y / 2.0), egui::Align2::LEFT_CENTER, name);
+        let bar = egui::Rect::from_min_max(min + egui::vec2(48.0, 0.0), min + cell);
+        widgets::screen_hbar(&painter, bar, live[i]);
+    }
+}
+
+#[derive(Default)]
+pub struct Dsp {
+    meters: [f32; 4],
+}
 
 impl Dsp {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        m[..4].copy_from_slice(&self.meters);
+        m
+    }
+
     fn set_param(&mut self, _index: usize, _value: f32) {}
 
     fn process(
@@ -82,6 +111,7 @@ impl DeviceDsp for Dsp {
             outputs[8][i] = split_b;
             outputs[9][i] = split_b;
         }
+        self.meters = [0, 1, 5, 6].map(|out| peak(&outputs[out][..frames]));
     }
 }
 

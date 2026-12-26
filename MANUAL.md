@@ -162,7 +162,7 @@ A starter preset bank ships in `presets/poly_synth/` - basses, pads, brass, stri
 
 **Layering tip**: several of these are designed to stack. For a Prince-style chord sound: Prince 1999 OB Brass + 1999 Omni Layer (quieter) on a second track, optionally a short room reverb or stereo delay. For a Scritti/Gamson-style glossy stab: Absolute Pop Brass (or LeMans Pop Brass) + a Gloss Keys patch (quieter) + a Digital Pluck used only on accents. Keep the playing tight and syncopated - the rhythm and layering do as much work as the patch itself.
 
-**Rear panel: SEQ CV + SEQ GATE** - a note input you cable, same idea as Reason's "Sequencer Control" jack. Every instrument in the rack has this pair now (Sampler, Multi Sampler, Drum Sampler, Loop Slicer, Octo Slicer, Plugin Host, Drum Machine included - not just Poly Synth). A rising edge on GATE triggers a note (pitch from CV, gate's own level as velocity); a falling edge releases it, where the instrument supports release at all (one-shot instruments like Drum Sampler/Drum Machine just retrigger, same as a keyboard hit). Cable Step Sequencer's CV OUT/GATE OUT in to drive any instrument from a step pattern instead of - or alongside - the keyboard/piano roll. This is the groundwork for Players (Note Echo, arpeggiators, chord tools): once a real Player device exists, it'll sit in this same cable, transforming the CV/gate signal before it reaches an instrument's input.
+**Rear panel: SEQ CV + SEQ GATE** - a note input you cable, same idea as Reason's "Sequencer Control" jack. Every instrument in the rack has this pair now (Sampler, Multi Sampler, Drum Sampler, Loop Slicer, Octo Slicer, Plugin Host, Drum Machine included - not just Poly Synth). A rising edge on GATE triggers a note (pitch from CV, gate's own level as velocity); a falling edge releases it, where the instrument supports release at all (one-shot instruments like Drum Sampler/Drum Machine just retrigger, same as a keyboard hit). Cable Step Sequencer's CV OUT/GATE OUT in to drive any instrument from a step pattern instead of - or alongside - the keyboard/piano roll. The Arpeggiator (a Player) drives instruments through this same pair.
 
 ### Sampler (instrument)
 
@@ -320,6 +320,19 @@ A 16-step sequencer that outputs a CV curve and a gate - not notes (see *Current
 
 Cable **CV OUT** into a modulation target (e.g. Tone Generator's PITCH CV, for a stepped bassline-style pitch pattern) and/or **GATE OUT** into something that reacts to a rhythmic on/off pulse.
 
+### Arpeggiator (player)
+Hold a chord and it plays the notes one at a time. It makes no sound itself: its CV OUT and GATE OUT drive an instrument's SEQ CV and SEQ GATE inputs.
+
+To use it, click the instrument you want, then CREATE - Arpeggiator. It's cabled into that instrument for you (if those two inputs are free) and takes the keyboard. Press Tab to see or change the cables.
+
+- **MODE** - Up, Down, Up/Down, Played (the order you pressed the keys), Random.
+- **RATE** - 1/4, 1/8, 1/8 triplet, 1/16, 1/16 triplet, 1/32, at the song tempo. It follows the bar grid while the song plays and keeps its own time while stopped.
+- **OCT** - repeats the chord over 1 to 4 octaves.
+- **GATE** - how long each note lasts within its step.
+- **HOLD** - keeps playing after you let go. The next chord you press replaces it.
+
+It has its own sequencer track: put held chords in clips there and they're arpeggiated on playback. Output is one note at a time, like any CV/gate connection.
+
 ### Hardware Interface (fixed)
 
 Top of the rack. Front: a label, a stereo LED meter showing the final post-master-fader output level (the same figure as the Main Mixer's own master meters, visible here without switching views), and the Pengo logo, which glows orange once the rack has at least one device (off on an empty rack). Rear: the 8 stereo input pairs that feed the Main Mixer. This is where every chain must terminate to be heard.
@@ -335,8 +348,8 @@ One per playable device, automatically. Click a track header to select that devi
 Each track header has a **CV** toggle:
 
 - **Off** (default) - notes reach the instrument directly. Fully polyphonic, exactly how it's always worked.
-- **On** - notes are delivered as a single CV (pitch) + Gate (on/off) signal into the instrument's rear SEQ CV/GATE input instead - velocity doubles as the gate's level. This is **monophonic**: a single CV/Gate pair can only hold one note at a time (last note wins if you overlap two), same as real analog CV/Gate hardware - that's why RPG-8 in real Reason is described as producing "CV/gate output," singular. Turn this on to route a track through a Player once one exists: point the track at the Player's device instead of the instrument's, then cable the Player's output to the instrument's SEQ CV/GATE input - the track's notes flow in at the Player's end.
-- If the target instrument's SEQ CV/GATE input already has something cabled into it (Step Sequencer, Dual LFO, eventually a Player), that cable wins outright and this track's notes simply aren't delivered to it - matching real hardware, where patching something into an input jack stops whatever implicitly drove it before.
+- **On** - notes are delivered as a single CV (pitch) + Gate (on/off) signal into the instrument's rear SEQ CV/GATE input instead - velocity doubles as the gate's level. This is **monophonic**: a single CV/Gate pair can only hold one note at a time (last note wins if you overlap two), same as real analog CV/Gate hardware - that's why RPG-8 in real Reason is described as producing "CV/gate output," singular. The Arpeggiator doesn't need it: play or sequence on the Arpeggiator's own track, and cable its output to the instrument.
+- If the target instrument's SEQ CV/GATE input already has something cabled into it (Step Sequencer, Dual LFO, Arpeggiator), that cable wins outright and this track's notes simply aren't delivered to it - matching real hardware, where patching something into an input jack stops whatever implicitly drove it before.
 
 ### Clips (the arrange area)
 
@@ -580,7 +593,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Octo Slicer has no manual slice editing yet (Loop Slicer does) · no Players yet (arpeggiators, chord/scale tools) - the full CV/Gate delivery path exists now (every instrument's SEQ CV/GATE input, plus each track's **CV** toggle to route its own notes through it, monophonically), but no actual Player device is built to sit in that cable yet; live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · no gain-reduction meter on the Compressor · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored (no automation lanes yet).
+No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Octo Slicer has no manual slice editing yet (Loop Slicer does) · the Arpeggiator is the only Player so far (no Note Echo or chord/scale tools) · live keyboard/Master Keyboard Input playing always uses direct polyphonic dispatch regardless of a track's CV toggle · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored (no automation lanes yet).
 
 ---
 

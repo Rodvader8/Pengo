@@ -1,5 +1,5 @@
 use super::{Smoothed, Svf};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx, peak};
 use crate::widgets;
 use egui::Ui;
 
@@ -21,7 +21,7 @@ pub fn default_params() -> Vec<f32> {
     vec![0.5, 0.4, 0.3, 0.0, 1.0, 16000.0]
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     ui.horizontal_centered(|ui| {
         if widgets::knob(ui, &mut params[0], 0.0..=1.0, 0.5, false, "SIZE").changed() {
             changes.push((0, params[0]));
@@ -43,7 +43,46 @@ pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>
         if widgets::knob(ui, &mut params[5], 200.0..=16000.0, 16000.0, true, "HICUT").changed() {
             changes.push((5, params[5]));
         }
+        ui.add_space(8.0);
+        screen(params, live, ui);
     });
+}
+
+/// The tail over a four second window (predelay gap, then decay set by
+/// SIZE), with the output meter.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 140.0, 420.0, 108.0) else {
+        return;
+    };
+    let bar = egui::Rect::from_min_max(egui::pos2(area.right() - 8.0, area.top()), area.right_bottom());
+    widgets::screen_bar(&painter, bar, widgets::level_norm(live[0]), false);
+    let plot = egui::Rect::from_min_max(
+        egui::pos2(area.left(), area.top() + 14.0),
+        egui::pos2(bar.left() - 6.0, area.bottom()),
+    );
+    // Time for the comb feedback to fall 60 dB (mean comb is ~30 ms).
+    let rt60 = -3.0 * 0.0306 / (0.7 + 0.28 * params[0]).log10();
+    let predelay = params[3] / 1000.0;
+    let height = plot.height() * (0.2 + 0.8 * params[2]);
+    let mut x = 0.0;
+    while x < plot.width() {
+        let t = x / plot.width() * 4.0 - predelay;
+        if t >= 0.0 {
+            // Uneven heights so it reads as a diffuse tail.
+            let grain = 0.75 + 0.25 * (x * 12.9898).sin();
+            let h = 10f32.powf(-1.5 * t / rt60) * grain * height;
+            let column = egui::Rect::from_min_max(
+                egui::pos2(plot.left() + x, plot.bottom() - h),
+                egui::pos2(plot.left() + x + 2.0, plot.bottom()),
+            );
+            painter.rect_filled(column, 0.0, crate::theme::LCD_TEXT.gamma_multiply(0.75));
+        }
+        x += 4.0;
+    }
+    let start = plot.left() + predelay / 4.0 * plot.width() + 1.0;
+    painter.vline(start, plot.y_range(), egui::Stroke::new(2.0, crate::theme::ACCENT));
+    let text = format!("RT {rt60:.1} s");
+    widgets::screen_text(&painter, egui::pos2(bar.left() - 6.0, area.top()), egui::Align2::RIGHT_TOP, &text);
 }
 
 struct Comb {
@@ -109,6 +148,7 @@ pub struct Dsp {
     highcut_l: Svf,
     highcut_r: Svf,
     sample_rate: f64,
+    peak: f32,
 }
 
 impl Dsp {
@@ -145,11 +185,18 @@ impl Dsp {
             highcut_l: Svf::new(),
             highcut_r: Svf::new(),
             sample_rate,
+            peak: 0.0,
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        m[0] = self.peak;
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         match index {
             0 => self.size.target = value,
@@ -223,6 +270,7 @@ impl DeviceDsp for Dsp {
             outputs[0][i] = inputs[0][i] * (1.0 - wet) + wet_l * wet * 3.0;
             outputs[1][i] = inputs[1][i] * (1.0 - wet) + wet_r * wet * 3.0;
         }
+        self.peak = peak(&outputs[0][..frames]).max(peak(&outputs[1][..frames]));
     }
 }
 

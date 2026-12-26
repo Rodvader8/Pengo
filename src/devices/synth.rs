@@ -1,7 +1,8 @@
 use super::{Adsr, EnvStage, PortKind, PortSpec, Smoothed, Svf, cv_to_note, note_freq, polyblep};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx};
+use crate::theme;
 use crate::widgets;
-use egui::{RichText, Ui};
+use egui::{Align2, Pos2, Rect, RichText, Ui};
 
 // Poly Synth: 8-voice (or mono) two-oscillator subtractive synth.
 // PolyBLEP saw/square/sine oscillators, TPT state-variable lowpass with a
@@ -125,7 +126,67 @@ fn knob_exp(
     }
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+/// Oscillator wave, amp envelope and filter response drawn from the live
+/// knob positions, with the output level down the right edge.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    let size = egui::vec2(ui.available_width().min(620.0), ui.available_height().min(92.0));
+    let (painter, area) = widgets::screen(ui, size);
+    let pane_w = (area.width() - 22.0) / 3.0;
+    let pane = |i: usize| {
+        Rect::from_min_size(
+            Pos2::new(area.left() + i as f32 * pane_w, area.top()),
+            egui::vec2(pane_w - 10.0, area.height()),
+        )
+    };
+    let trace = |i: usize, label: &str, y: &dyn Fn(f32) -> f32| {
+        let r = pane(i);
+        let points = (0..=120)
+            .map(|n| {
+                let t = n as f32 / 120.0;
+                Pos2::new(r.left() + t * r.width(), r.bottom() - y(t).clamp(0.0, 1.0) * (r.height() - 12.0))
+            })
+            .collect();
+        widgets::screen_trace(&painter, points, theme::LCD_TEXT);
+        widgets::screen_text(&painter, r.left_top(), Align2::LEFT_TOP, label);
+    };
+
+    let wave = |index: usize, phase: f32| osc(params[index].round() as usize, phase.fract() as f64, 0.0) as f32;
+    let (mix, ratio) = (params[21], 2f32.powf(params[19].round() - params[11].round()));
+    trace(0, "OSC", &|t| {
+        let phase = t * 2.0;
+        0.5 + 0.42 * ((1.0 - mix) * wave(0, phase) + mix * wave(18, phase * ratio))
+    });
+
+    let (a, d, s, r) = (params[6], params[7], params[8], params[9]);
+    // Square root keeps short stages visible next to long ones.
+    let (wa, wd, wr) = (a.sqrt(), d.sqrt(), r.sqrt());
+    let hold = 0.5;
+    let total = wa + wd + hold + wr;
+    trace(1, "AMP", &|t| {
+        let x = t * total;
+        if x < wa {
+            x / wa
+        } else if x < wa + wd {
+            1.0 - (1.0 - s) * (x - wa) / wd
+        } else if x < wa + wd + hold {
+            s
+        } else {
+            s * (1.0 - (x - wa - wd - hold) / wr)
+        }
+    });
+
+    let (cutoff, k) = (params[1], 2.0 - 1.9 * params[2].clamp(0.0, 1.0));
+    trace(2, "FILT", &|t| {
+        let w = 20.0 * 1000f32.powf(t) / cutoff;
+        let gain_db = -10.0 * ((1.0 - w * w).powi(2) + (k * w).powi(2)).log10();
+        (gain_db + 36.0) / 60.0
+    });
+
+    let bar = Rect::from_min_max(Pos2::new(area.right() - 14.0, area.top()), area.right_bottom());
+    widgets::screen_bar(&painter, bar, widgets::level_norm(live[0]), false);
+}
+
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     let section = |ui: &mut Ui, text: &str| widgets::section_label(ui, text, 42.0);
     let divider = |ui: &mut Ui| widgets::divider_v(ui, 42.0);
 
@@ -154,7 +215,7 @@ pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>
             knob(ui, params, changes, 23, 0.0..=1.0, 0.0, ">PIT");
             knob(ui, params, changes, 24, 0.0..=1.0, 0.0, ">CUT");
         });
-        ui.add_space(16.0);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             section(ui, "FILT");
             knob_exp(ui, params, changes, 1, 40.0, 12000.0, 1800.0, "CUT");
@@ -203,6 +264,8 @@ pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>
             knob(ui, params, changes, 29, 0.0..=1.0, 1.0, "V-AMP");
             knob(ui, params, changes, 10, 0.0..=1.0, 0.7, "LEVEL");
         });
+        ui.add_space(4.0);
+        screen(params, live, ui);
     });
 }
 
@@ -335,6 +398,7 @@ pub struct Dsp {
     /// set rate) on top of the panel's own LFO->pitch depth.
     bend: f32,
     mod_wheel: f32,
+    meters: Meters,
 }
 
 impl Dsp {
@@ -362,6 +426,7 @@ impl Dsp {
             seq_gate_note: 0,
             bend: 0.0,
             mod_wheel: 0.0,
+            meters: [0.0; METERS],
         }
     }
 
@@ -391,6 +456,10 @@ fn osc(wave: usize, phase: f64, dt: f64) -> f64 {
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        self.meters
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index < PARAMS {
             self.params[index] = value;
@@ -542,6 +611,7 @@ impl DeviceDsp for Dsp {
         left[0][..frames].fill(0.0);
         right[0][..frames].fill(0.0);
 
+        let mut peak = 0.0f32;
         for i in 0..frames {
             if has_seq_input {
                 let gate = inputs[1][i];
@@ -615,7 +685,9 @@ impl DeviceDsp for Dsp {
             };
             left[0][i] = l;
             right[0][i] = r;
+            peak = peak.max(l.abs()).max(r.abs());
         }
+        self.meters[0] = peak;
     }
 }
 

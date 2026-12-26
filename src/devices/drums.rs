@@ -1,5 +1,5 @@
 use super::{Noise, PortKind, PortSpec, Smoothed, cv_to_note};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx};
 use crate::widgets;
 use egui::{RichText, Ui};
 
@@ -31,7 +31,42 @@ pub fn default_params() -> Vec<f32> {
     p
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+    ui.horizontal(|ui| {
+        rows(params, ui, changes);
+        ui.add_space(8.0);
+        screen(params, live, ui);
+    });
+}
+
+/// The pattern as an LED matrix: a playhead column, and each channel's row
+/// flashing as it hits.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 180.0, 460.0, 150.0) else {
+        return;
+    };
+    let cell = egui::vec2((area.width() - 44.0) / STEPS as f32, area.height() / CHANNELS as f32);
+    let now = (live[0] as usize).checked_sub(1);
+    for (ch, name) in CHANNEL_NAMES.iter().enumerate() {
+        let top = area.top() + ch as f32 * cell.y;
+        let hit = live[1 + ch].clamp(0.0, 1.0);
+        widgets::screen_text(&painter, egui::pos2(area.left(), top + cell.y / 2.0), egui::Align2::LEFT_CENTER, name);
+        for step in 0..STEPS {
+            let min = egui::pos2(area.left() + 44.0 + step as f32 * cell.x, top);
+            let led = egui::Rect::from_min_size(min, cell).shrink(2.0);
+            let on = params[ch * STEPS + step] >= 0.5;
+            let color = match (on, now == Some(step)) {
+                (true, true) => crate::theme::ACCENT,
+                (true, false) => crate::theme::LCD_TEXT.gamma_multiply(0.45 + 0.55 * hit),
+                (false, true) => crate::theme::ACCENT.gamma_multiply(0.35),
+                (false, false) => crate::theme::LCD_TEXT.gamma_multiply(0.1),
+            };
+            painter.rect_filled(led, 1.0, color);
+        }
+    }
+}
+
+fn rows(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     ui.vertical(|ui| {
         ui.add_space(4.0);
         for (ch, name) in CHANNEL_NAMES.iter().enumerate() {
@@ -154,6 +189,7 @@ pub struct Dsp {
     voices: [DrumVoice; CHANNELS],
     noise: Noise,
     last_step: i64,
+    playing: bool,
     seq_gate_on: bool,
     seq_gate_note: u8,
 }
@@ -168,6 +204,7 @@ impl Dsp {
             voices: [DrumVoice::new(); CHANNELS],
             noise: Noise::new(),
             last_step: -1,
+            playing: false,
             seq_gate_on: false,
             seq_gate_note: 0,
         }
@@ -175,6 +212,19 @@ impl Dsp {
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        if self.playing && self.last_step >= 0 {
+            m[0] = (self.last_step as usize % STEPS + 1) as f32;
+        }
+        for (slot, v) in m[1..].iter_mut().zip(&self.voices) {
+            if v.active {
+                *slot = (-v.age * 12.0).exp() as f32 * v.velocity;
+            }
+        }
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index < CHANNELS * STEPS {
             self.steps[index] = value;
@@ -196,6 +246,7 @@ impl DeviceDsp for Dsp {
         frames: usize,
         ctx: &ProcessCtx,
     ) {
+        self.playing = ctx.playing;
         let sr = ctx.sample_rate;
         let beats_per_sample = ctx.tempo_bpm / 60.0 / sr;
         let (left, right) = outputs.split_at_mut(1);

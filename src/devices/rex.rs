@@ -1,10 +1,10 @@
 use super::{PortKind, PortSpec, Smoothed, Svf, cv_to_note, sample_slot_button};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx, peak};
 use crate::sample::{SampleCache, SampleData};
 use crate::widgets;
 use egui::{RichText, Ui};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // Dr. Rex: loop slicer, Dr. Rex/Dr. Octo Rex-style. One loop is chopped into
@@ -59,10 +59,13 @@ pub fn front_ui(
     params: &mut [f32],
     samples: &mut [Option<PathBuf>],
     cache: &mut SampleCache,
+    live: &Meters,
     ui: &mut Ui,
     changes: &mut Vec<(usize, f32)>,
 ) -> bool {
     let mut samples_changed = false;
+    // Slice positions (0..1), shared by the small editor and the screen.
+    let mut marks = Vec::new();
     ui.horizontal_centered(|ui| {
         ui.vertical(|ui| {
             ui.add_space(6.0);
@@ -77,6 +80,7 @@ pub fn front_ui(
             let painter = ui.painter();
             painter.rect_filled(rect, 2.0, crate::theme::LCD_BG);
             let mut slice_count = 0;
+            marks.clear();
             if let Some(data) = samples[0].as_ref().and_then(|p| cache.get_or_load(p)) {
                 let ch = &data.channels[0];
                 let mid = rect.center().y;
@@ -101,6 +105,7 @@ pub fn front_ui(
                             continue;
                         }
                         slice_count += 1;
+                        marks.push(frac);
                         let x = rect.left() + frac * rect.width();
                         let marker_rect = egui::Rect::from_center_size(
                             egui::pos2(x, rect.center().y),
@@ -146,6 +151,7 @@ pub fn front_ui(
                     let markers = detect_slices(&data, params[1]);
                     slice_count = markers.len();
                     for &m in &markers {
+                        marks.push(m as f32 / ch.len().max(1) as f32);
                         let x = rect.left() + (m as f32 / ch.len().max(1) as f32) * rect.width();
                         painter.line_segment(
                             [egui::pos2(x, rect.top() + 1.0), egui::pos2(x, rect.bottom() - 1.0)],
@@ -244,8 +250,38 @@ pub fn front_ui(
         if widgets::knob(ui, &mut params[5], 0.0..=1.0, 0.8, false, "LEVEL").changed() {
             changes.push((5, params[5]));
         }
+        ui.add_space(8.0);
+        screen(samples[0].as_deref(), &marks, cache, live, ui);
     });
     samples_changed
+}
+
+/// The loop with its slices and play position, and the output meter.
+fn screen(path: Option<&Path>, marks: &[f32], cache: &mut SampleCache, live: &Meters, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 160.0, 460.0, 108.0) else {
+        return;
+    };
+    let bar = egui::Rect::from_min_max(egui::pos2(area.right() - 8.0, area.top()), area.right_bottom());
+    widgets::screen_bar(&painter, bar, widgets::level_norm(live[0]), false);
+    let plot = egui::Rect::from_min_max(
+        egui::pos2(area.left(), area.top() + 14.0),
+        egui::pos2(bar.left() - 6.0, area.bottom()),
+    );
+    let mut text = "NO LOOP".to_string();
+    if let Some(path) = path
+        && let Some(data) = cache.get_or_load(path)
+    {
+        text = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        widgets::screen_wave(&painter, plot, &data.channels[0]);
+        for &frac in marks {
+            let x = plot.left() + frac * plot.width();
+            painter.vline(x, plot.y_range(), egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.5)));
+        }
+        if live[1] > 0.0 {
+            widgets::screen_playhead(&painter, plot, live[1]);
+        }
+    }
+    widgets::screen_text(&painter, area.left_top(), egui::Align2::LEFT_TOP, &text);
 }
 
 /// Fills every manual slot from a fresh auto-detect pass at the current
@@ -319,6 +355,7 @@ pub struct Dsp {
     loop_scratch_r: Vec<f32>,
     seq_gate_on: bool,
     seq_gate_note: u8,
+    peak: f32,
 }
 
 impl Dsp {
@@ -344,11 +381,29 @@ impl Dsp {
             loop_scratch_r: vec![0.0; crate::graph::MAX_BLOCK],
             seq_gate_on: false,
             seq_gate_note: 0,
+            peak: 0.0,
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        m[0] = self.peak;
+        if let Some(sample) = &self.sample {
+            // The whole loop if it's running, else the newest slice.
+            let pos = if self.loop_active {
+                Some(if self.loop_using_wsola { self.wsola.position() } else { self.loop_pos })
+            } else {
+                self.voices.iter().filter(|v| v.active).max_by_key(|v| v.age).map(|v| v.pos)
+            };
+            if let Some(pos) = pos {
+                m[1] = (pos / sample.frames().max(1) as f64).min(1.0) as f32;
+            }
+        }
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index < 8 {
             self.params[index] = value;
@@ -505,6 +560,7 @@ impl DeviceDsp for Dsp {
             left[0][i] *= level;
             right[0][i] *= level;
         }
+        self.peak = peak(&left[0][..frames]).max(peak(&right[0][..frames]));
     }
 }
 
@@ -632,6 +688,11 @@ pub(super) struct Wsola {
 }
 
 impl Wsola {
+    /// Roughly where in the source the stretch has read up to.
+    pub(super) fn position(&self) -> f64 {
+        self.next_nominal
+    }
+
     pub(super) fn new(sample_rate: f64, max_block: usize) -> Self {
         let n = ((sample_rate * WSOLA_WINDOW_MS / 1000.0) as usize).max(8);
         let hop_out = (n / 2).max(4);

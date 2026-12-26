@@ -1,6 +1,7 @@
 use super::{PortSpec, STEREO_IN, Smoothed};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{METERS, Meters, DeviceDsp, ProcessCtx};
 use crate::widgets;
+use egui::{Align2, Pos2, Rect};
 use egui::{RichText, Ui};
 
 // Line Mixer 6:2 - six stereo channels with level, pan and mute, plus a
@@ -33,7 +34,33 @@ pub fn default_params() -> Vec<f32> {
     p
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+/// One LED column per channel (what each sends into the mix) plus L/R out.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    let width = (ui.available_width() - 8.0).min(300.0);
+    if width < 160.0 {
+        return;
+    }
+    let (painter, area) = widgets::screen(ui, egui::vec2(width, 116.0));
+    let step = area.width() / 8.5;
+    for (i, &level) in live.iter().take(CHANNELS + 2).enumerate() {
+        let gap = if i >= CHANNELS { step * 0.5 } else { 0.0 };
+        let x = area.left() + i as f32 * step + gap;
+        let bar = Rect::from_min_max(
+            Pos2::new(x + step * 0.15, area.top()),
+            Pos2::new(x + step * 0.85, area.bottom() - 12.0),
+        );
+        widgets::screen_bar(&painter, bar, widgets::level_norm(level), false);
+        let label = match i {
+            6 => "L".to_string(),
+            7 => "R".to_string(),
+            ch if params[ch * 3 + 2] >= 0.5 => "M".to_string(),
+            ch => (ch + 1).to_string(),
+        };
+        widgets::screen_text(&painter, Pos2::new(bar.center().x, area.bottom()), Align2::CENTER_BOTTOM, &label);
+    }
+}
+
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     ui.horizontal_centered(|ui| {
         for ch in 0..CHANNELS {
             ui.vertical(|ui| {
@@ -67,6 +94,8 @@ pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>
         if widgets::knob(ui, &mut params[master_idx], 0.0..=1.0, 0.8, false, "MASTER").changed() {
             changes.push((master_idx, params[master_idx]));
         }
+        ui.add_space(8.0);
+        screen(params, live, ui);
     });
 }
 
@@ -75,6 +104,7 @@ pub struct Dsp {
     pans: [f32; CHANNELS],
     mutes: [f32; CHANNELS],
     master: Smoothed,
+    meters: Meters,
 }
 
 impl Dsp {
@@ -84,11 +114,16 @@ impl Dsp {
             pans: std::array::from_fn(|ch| params[ch * 3 + 1]),
             mutes: std::array::from_fn(|ch| params[ch * 3 + 2]),
             master: Smoothed::new(params[CHANNELS * 3]),
+            meters: [0.0; METERS],
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        self.meters
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index == CHANNELS * 3 {
             self.master.target = value;
@@ -109,6 +144,7 @@ impl DeviceDsp for Dsp {
         frames: usize,
         ctx: &ProcessCtx,
     ) {
+        let mut meters = [0.0f32; METERS];
         for i in 0..frames {
             let master = self.master.next(ctx.sample_rate);
             let mut sum = [0.0f32; 2];
@@ -120,11 +156,17 @@ impl DeviceDsp for Dsp {
                 let level = self.levels[ch].next(ctx.sample_rate);
                 // Equal-power pan.
                 let angle = (self.pans[ch] + 1.0) * std::f32::consts::FRAC_PI_4;
-                sum[0] += inputs[ch * 2][i] * level * angle.cos();
-                sum[1] += inputs[ch * 2 + 1][i] * level * angle.sin();
+                let l = inputs[ch * 2][i] * level * angle.cos();
+                let r = inputs[ch * 2 + 1][i] * level * angle.sin();
+                sum[0] += l;
+                sum[1] += r;
+                meters[ch] = meters[ch].max(l.abs()).max(r.abs());
             }
             outputs[0][i] = sum[0] * master;
             outputs[1][i] = sum[1] * master;
+            meters[6] = meters[6].max(outputs[0][i].abs());
+            meters[7] = meters[7].max(outputs[1][i].abs());
         }
+        self.meters = meters;
     }
 }

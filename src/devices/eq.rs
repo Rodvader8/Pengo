@@ -1,4 +1,4 @@
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx, peak};
 use crate::widgets;
 use egui::Ui;
 
@@ -25,7 +25,7 @@ pub fn default_params() -> Vec<f32> {
     ]
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     ui.horizontal_centered(|ui| {
         for (band, &(freq_i, gain_i, q_i)) in BAND_IDX.iter().enumerate() {
             let label = ["A", "B", "C", "D"][band];
@@ -43,7 +43,55 @@ pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>
                 widgets::divider_v(ui, 62.0);
             }
         }
+        ui.add_space(8.0);
+        screen(params, live, ui);
     });
+}
+
+/// The real response curve, 20 Hz to 20 kHz, with the output meter.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    const RATE: f64 = 48000.0;
+    let Some((painter, area)) = widgets::screen_fit(ui, 140.0, 360.0, 108.0) else {
+        return;
+    };
+    let bar = egui::Rect::from_min_max(egui::pos2(area.right() - 8.0, area.top()), area.right_bottom());
+    widgets::screen_bar(&painter, bar, widgets::level_norm(live[0]), false);
+    let plot = egui::Rect::from_min_max(area.left_top(), egui::pos2(bar.left() - 6.0, area.bottom()));
+    let coeffs = BAND_IDX.map(|(freq_i, gain_i, q_i)| {
+        Coeffs::peaking(params[freq_i] as f64, params[gain_i] as f64, params[q_i] as f64, RATE)
+    });
+    let response = |freq: f64| -> f32 {
+        let w = std::f64::consts::TAU * freq / RATE;
+        // |x0 + x1 z^-1 + x2 z^-2| on the unit circle.
+        let mag = |x0: f32, x1: f32, x2: f32| {
+            let (x0, x1, x2) = (x0 as f64, x1 as f64, x2 as f64);
+            let re = x0 + x1 * w.cos() + x2 * (2.0 * w).cos();
+            let im = x1 * w.sin() + x2 * (2.0 * w).sin();
+            re.hypot(im)
+        };
+        coeffs.iter().map(|c| 20.0 * (mag(c.b0, c.b1, c.b2) / mag(1.0, c.a1, c.a2)).log10()).sum::<f64>() as f32
+    };
+    let y = |db: f32| plot.center().y - (db / 18.0).clamp(-1.0, 1.0) * plot.height() / 2.0;
+    let x = |freq: f64| plot.left() + ((freq / 20.0).log10() / 3.0) as f32 * plot.width();
+    let faint = egui::Stroke::new(1.0, crate::theme::LCD_TEXT.gamma_multiply(0.2));
+    painter.hline(plot.x_range(), y(0.0), faint);
+    for freq in [100.0, 1000.0, 10000.0] {
+        painter.vline(x(freq), plot.y_range(), faint);
+    }
+    let points = (0..=plot.width() as usize / 2)
+        .map(|i| {
+            let px = i as f32 * 2.0;
+            let freq = 20.0 * 1000f64.powf((px / plot.width()) as f64);
+            egui::pos2(plot.left() + px, y(response(freq)))
+        })
+        .collect();
+    widgets::screen_trace(&painter, points, crate::theme::LCD_TEXT);
+    for (band, &(freq_i, _, _)) in BAND_IDX.iter().enumerate() {
+        let freq = params[freq_i] as f64;
+        let at = egui::pos2(x(freq), y(response(freq)));
+        painter.circle_filled(at, 3.0, crate::theme::ACCENT);
+        widgets::screen_text(&painter, egui::pos2(at.x, plot.bottom()), egui::Align2::CENTER_BOTTOM, ["A", "B", "C", "D"][band]);
+    }
 }
 
 /// RBJ peaking biquad (per channel state, shared coefficients).
@@ -95,6 +143,7 @@ pub struct Dsp {
     dirty: bool,
     coeffs: [Coeffs; BANDS],
     states: [[BiquadState; 2]; BANDS], // [band][channel]
+    peak: f32,
 }
 
 impl Dsp {
@@ -113,11 +162,18 @@ impl Dsp {
             dirty: true,
             coeffs: [Coeffs::peaking(250.0, 0.0, DEFAULT_Q as f64, 48000.0); BANDS],
             states: Default::default(),
+            peak: 0.0,
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        m[0] = self.peak;
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index < 12 {
             self.params[index] = value;
@@ -152,6 +208,7 @@ impl DeviceDsp for Dsp {
                 outputs[ch][i] = x;
             }
         }
+        self.peak = peak(&outputs[0][..frames]).max(peak(&outputs[1][..frames]));
     }
 }
 

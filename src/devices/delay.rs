@@ -1,5 +1,5 @@
 use super::{Smoothed, Svf};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx, peak};
 use crate::widgets;
 use egui::Ui;
 
@@ -18,7 +18,7 @@ pub fn default_params() -> Vec<f32> {
     vec![300.0, 0.35, 0.3, 0.0, 0.0, 1.0, 16000.0]
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     ui.horizontal_centered(|ui| {
         // Flat calls only, matching reverb.rs's proven layout - a nested
         // `ui.vertical`/`ui.add_enabled_ui` here previously caused the
@@ -64,7 +64,46 @@ pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>
         if widgets::knob(ui, &mut params[6], 200.0..=16000.0, 16000.0, true, "TONE").changed() {
             changes.push((6, params[6]));
         }
+        ui.add_space(8.0);
+        screen(params, live, ui);
     });
+}
+
+/// The repeats laid out over a two second window, with the output meter.
+/// Ping-pong draws them alternately above and below the centre line.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 140.0, 420.0, 108.0) else {
+        return;
+    };
+    let bar = egui::Rect::from_min_max(egui::pos2(area.right() - 8.0, area.top()), area.right_bottom());
+    widgets::screen_bar(&painter, bar, widgets::level_norm(live[0]), false);
+    let plot = egui::Rect::from_min_max(
+        egui::pos2(area.left(), area.top() + 14.0),
+        egui::pos2(bar.left() - 6.0, area.bottom()),
+    );
+    // The engine reports the real time, which differs from TIME when synced.
+    let time_ms = if live[1] > 0.0 { live[1] } else { params[0] };
+    let ping_pong = params[3] >= 0.5;
+    let base = if ping_pong { plot.center().y } else { plot.bottom() };
+    let reach = if ping_pong { plot.height() / 2.0 } else { plot.height() };
+    painter.hline(plot.x_range(), base, egui::Stroke::new(1.0, crate::theme::LCD_TEXT.gamma_multiply(0.25)));
+    let mut amp = params[2];
+    let mut repeats = 0;
+    for n in 1..100 {
+        let t = n as f32 * time_ms / 2000.0;
+        if t > 1.0 || amp < 0.01 {
+            break;
+        }
+        let up = !ping_pong || n % 2 == 1;
+        let h = amp.sqrt() * reach * if up { -1.0 } else { 1.0 };
+        let x = plot.left() + t * (plot.width() - 2.0);
+        widgets::screen_trace(&painter, vec![egui::pos2(x, base), egui::pos2(x, base + h)], crate::theme::LCD_TEXT);
+        amp *= params[1];
+        repeats += 1;
+    }
+    painter.vline(plot.left() + 1.0, plot.y_range(), egui::Stroke::new(2.0, crate::theme::ACCENT));
+    let text = format!("{time_ms:.0} ms  x{repeats}");
+    widgets::screen_text(&painter, area.left_top(), egui::Align2::LEFT_TOP, &text);
 }
 
 pub struct Dsp {
@@ -78,6 +117,8 @@ pub struct Dsp {
     sync_div: f64,
     tone: Smoothed,
     tone_filters: [Svf; 2],
+    peak: f32,
+    current_ms: f32,
 }
 
 impl Dsp {
@@ -98,11 +139,20 @@ impl Dsp {
                 .unwrap_or(0.5),
             tone: Smoothed::new(params.get(6).copied().unwrap_or(16000.0)),
             tone_filters: [Svf::new(), Svf::new()],
+            peak: 0.0,
+            current_ms: 0.0,
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        m[0] = self.peak;
+        m[1] = self.current_ms;
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         match index {
             0 => self.time_ms.target = value,
@@ -168,7 +218,9 @@ impl DeviceDsp for Dsp {
                 outputs[ch][i] = dry * (1.0 - wet) + delayed[ch] * wet;
             }
             self.write = (self.write + 1) % len;
+            self.current_ms = time_ms as f32;
         }
+        self.peak = peak(&outputs[0][..frames]).max(peak(&outputs[1][..frames]));
     }
 }
 

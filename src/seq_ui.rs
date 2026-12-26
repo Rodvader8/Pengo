@@ -476,18 +476,21 @@ impl SeqUi {
                     egui::FontId::proportional(11.0),
                     theme::TEXT,
                 );
-                let mut cv_on = track.via_cv;
-                let mut cv_child = ui.new_child(egui::UiBuilder::new().max_rect(cv_rect));
-                if crate::widgets::toggle_button(&mut cv_child, &mut cv_on, "CV")
-                    .on_hover_text(
-                        "Deliver this track's notes as a SEQ CV/GATE signal instead of \
-                         directly - monophonic (last note wins), for testing/using a Player \
-                         or another CV device cabled into the target's SEQ CV/GATE input",
-                    )
-                    .changed()
-                {
-                    track.via_cv = cv_on;
-                    changed = true;
+                // Only instruments have a SEQ CV/GATE input to deliver into.
+                if devices::inputs(device.kind).iter().any(|p| p.name == "SEQ CV") {
+                    let mut cv_on = track.via_cv;
+                    let mut cv_child = ui.new_child(egui::UiBuilder::new().max_rect(cv_rect));
+                    if crate::widgets::toggle_button(&mut cv_child, &mut cv_on, "CV")
+                        .on_hover_text(
+                            "Deliver this track's notes as a SEQ CV/GATE signal instead of \
+                             directly - monophonic (last note wins), for testing/using a Player \
+                             or another CV device cabled into the target's SEQ CV/GATE input",
+                        )
+                        .changed()
+                    {
+                        track.via_cv = cv_on;
+                        changed = true;
+                    }
                 }
                 ui.add_space(4.0);
             }

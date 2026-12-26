@@ -1,5 +1,5 @@
 use super::{PortKind, PortSpec, Smoothed, cv_to_note, sample_slot_button};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx};
 use crate::sample::{SampleCache, SampleData};
 use crate::widgets;
 use egui::{RichText, Ui};
@@ -65,6 +65,7 @@ pub fn front_ui(
     params: &mut [f32],
     samples: &mut [Option<PathBuf>],
     cache: &mut SampleCache,
+    live: &Meters,
     ui: &mut Ui,
     changes: &mut Vec<(usize, f32)>,
 ) -> bool {
@@ -95,6 +96,8 @@ pub fn front_ui(
                     .size(8.0)
                     .color(crate::theme::TEXT_DIM),
             );
+            ui.add_space(8.0);
+            screen(params, live, ui);
         });
         widgets::divider_h(ui, ui.available_width());
         let pattern_len = params[P_LEN].round().clamp(1.0, STEPS as f32) as usize;
@@ -165,6 +168,42 @@ pub fn front_ui(
     samples_changed
 }
 
+/// The whole pattern in miniature with the playhead, and a lamp per channel
+/// that flashes on each hit.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 200.0, 600.0, 24.0) else {
+        return;
+    };
+    let lamp_w = 10.0;
+    let grid = egui::Rect::from_min_max(
+        area.left_top(),
+        egui::pos2(area.right() - CHANNELS as f32 * lamp_w - 8.0, area.bottom()),
+    );
+    let len = (params[P_LEN].round() as usize).clamp(1, STEPS);
+    let cell = egui::vec2(grid.width() / len as f32, grid.height() / CHANNELS as f32);
+    let now = (live[0] as usize).checked_sub(1);
+    for step in 0..len {
+        for ch in 0..CHANNELS {
+            let min = grid.min + egui::vec2(step as f32 * cell.x, ch as f32 * cell.y);
+            let color = if params[ch * STEPS + step] >= 0.5 {
+                crate::theme::LCD_TEXT
+            } else {
+                crate::theme::LCD_TEXT.gamma_multiply(0.12)
+            };
+            let dot = egui::Rect::from_min_size(min, egui::vec2(cell.x - 1.0, cell.y.max(1.5) - 0.5));
+            painter.rect_filled(dot, 0.0, if now == Some(step) { crate::theme::ACCENT } else { color });
+        }
+    }
+    for ch in 0..CHANNELS {
+        let lamp = egui::Rect::from_min_size(
+            egui::pos2(grid.right() + 8.0 + ch as f32 * lamp_w, area.top()),
+            egui::vec2(lamp_w - 2.0, area.height()),
+        );
+        let hit = live[1 + ch].clamp(0.0, 1.0);
+        painter.rect_filled(lamp, 1.0, crate::theme::ACCENT.gamma_multiply(0.12 + 0.88 * hit));
+    }
+}
+
 #[derive(Clone, Copy)]
 struct DrumVoice {
     active: bool,
@@ -206,6 +245,7 @@ pub struct Dsp {
     voices: [DrumVoice; CHANNELS],
     rr: [usize; CHANNELS],
     last_step: i64,
+    playing: bool,
     seq_gate_on: bool,
     seq_gate_note: u8,
 }
@@ -227,6 +267,7 @@ impl Dsp {
             voices: [DrumVoice::new(); CHANNELS],
             rr: [0; CHANNELS],
             last_step: -1,
+            playing: false,
             seq_gate_on: false,
             seq_gate_note: 0,
         }
@@ -251,6 +292,19 @@ impl Dsp {
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        if self.playing && self.last_step >= 0 {
+            m[0] = (self.last_step as usize % self.pattern_len + 1) as f32;
+        }
+        for (slot, v) in m[1..].iter_mut().zip(&self.voices) {
+            if v.active {
+                *slot = (-v.age_seconds * 12.0).exp() as f32 * v.velocity;
+            }
+        }
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index < CTRL_BASE {
             self.steps[index] = value;
@@ -283,6 +337,7 @@ impl DeviceDsp for Dsp {
         frames: usize,
         ctx: &ProcessCtx,
     ) {
+        self.playing = ctx.playing;
         let sr = ctx.sample_rate;
         let beats_per_sample = ctx.tempo_bpm / 60.0 / sr;
         let steps_per_beat = if self.thirty_second { 8.0 } else { 4.0 };

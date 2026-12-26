@@ -1,5 +1,5 @@
 use crate::theme;
-use egui::{Color32, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Color32, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, vec2, Vec2};
 
 // Shared hardware-style widgets. Every device panel uses these so the rack
 // stays visually consistent (see .claude/skills/faceplate-style).
@@ -583,4 +583,119 @@ pub fn info_box(title: &str, text: &str) {
         .set_title(title)
         .set_description(text)
         .show();
+}
+
+/// Recessed LED screen: black bezel, dark glass and a faint unlit dot
+/// matrix. Returns a painter clipped to the glass and the drawing area.
+pub fn screen(ui: &mut Ui, size: Vec2) -> (egui::Painter, Rect) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, Color32::BLACK);
+    let glass = rect.shrink(2.0);
+    painter.rect_filled(glass, 3.0, theme::LCD_BG);
+    let dot = Color32::from_white_alpha(9);
+    let mut y = glass.top() + 3.0;
+    while y < glass.bottom() {
+        let mut x = glass.left() + 3.0;
+        while x < glass.right() {
+            painter.rect_filled(Rect::from_center_size(Pos2::new(x, y), Vec2::splat(1.0)), 0.0, dot);
+            x += 5.0;
+        }
+        y += 5.0;
+    }
+    (painter, glass.shrink(4.0))
+}
+
+/// Glowing screen line: a wide faint pass under a thin bright one.
+pub fn screen_trace(painter: &egui::Painter, points: Vec<Pos2>, color: Color32) {
+    painter.add(egui::Shape::line(points.clone(), Stroke::new(4.0, color.gamma_multiply(0.22))));
+    painter.add(egui::Shape::line(points, Stroke::new(1.3, color)));
+}
+
+pub fn screen_text(painter: &egui::Painter, pos: Pos2, align: egui::Align2, text: &str) {
+    painter.text(pos, align, text, egui::FontId::monospace(9.0), theme::LCD_TEXT);
+}
+
+/// Linear peak to 0..1 on a -48..0 dBFS scale.
+pub fn level_norm(peak: f32) -> f32 {
+    ((20.0 * peak.max(1e-6).log10() + 48.0) / 48.0).clamp(0.0, 1.0)
+}
+
+/// Segmented LED bar filling `rect` from the bottom (green, amber, red).
+/// `from_top` hangs it from the top in amber, for gain reduction.
+pub fn screen_bar(painter: &egui::Painter, rect: Rect, value: f32, from_top: bool) {
+    let segments = (rect.height() / 4.0).floor().max(1.0) as usize;
+    let step = rect.height() / segments as f32;
+    let lit = (value.clamp(0.0, 1.0) * segments as f32).round() as usize;
+    for i in 0..segments {
+        let frac = i as f32 / segments as f32;
+        let color = if from_top || (0.72..0.92).contains(&frac) {
+            theme::ACCENT
+        } else if frac >= 0.92 {
+            theme::REC_RED
+        } else {
+            theme::PLAY_GREEN
+        };
+        let top = if from_top {
+            rect.top() + i as f32 * step
+        } else {
+            rect.bottom() - (i + 1) as f32 * step
+        };
+        let segment = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), step - 1.0));
+        painter.rect_filled(segment, 0.0, if i < lit { color } else { color.gamma_multiply(0.13) });
+    }
+}
+
+/// A `screen` filling the rest of a control row, between `min` and `max`
+/// wide. Draws nothing when the row has less than `min` left.
+pub fn screen_fit(ui: &mut Ui, min: f32, max: f32, height: f32) -> Option<(egui::Painter, Rect)> {
+    let width = (ui.available_width() - 8.0).min(max);
+    (width >= min).then(|| screen(ui, Vec2::new(width, height)))
+}
+
+/// Segmented LED bar filling `rect` from the left (green, amber, red).
+pub fn screen_hbar(painter: &egui::Painter, rect: Rect, value: f32) {
+    let segments = (rect.width() / 5.0).floor().max(1.0) as usize;
+    let step = rect.width() / segments as f32;
+    let lit = (value.clamp(0.0, 1.0) * segments as f32).round() as usize;
+    for i in 0..segments {
+        let frac = i as f32 / segments as f32;
+        let color = if frac >= 0.92 {
+            theme::REC_RED
+        } else if frac >= 0.72 {
+            theme::ACCENT
+        } else {
+            theme::PLAY_GREEN
+        };
+        let min = Pos2::new(rect.left() + i as f32 * step, rect.top());
+        let segment = Rect::from_min_size(min, Vec2::new(step - 1.0, rect.height()));
+        painter.rect_filled(segment, 0.0, if i < lit { color } else { color.gamma_multiply(0.13) });
+    }
+}
+
+/// Sample overview: one min/max column per pixel.
+pub fn screen_wave(painter: &egui::Painter, rect: Rect, data: &[f32]) {
+    if data.is_empty() {
+        return;
+    }
+    let cols = rect.width().max(1.0) as usize;
+    let half = rect.height() / 2.0;
+    for x in 0..cols {
+        let a = (x * data.len() / cols).min(data.len() - 1);
+        let b = ((x + 1) * data.len() / cols).clamp(a + 1, data.len());
+        // Long samples are thinned so a redraw stays cheap.
+        let thinned = data[a..b].iter().step_by(((b - a) / 64).max(1));
+        let h = (thinned.fold(0.0f32, |m, s| m.max(s.abs())).min(1.0) * half).max(0.5);
+        let px = rect.left() + x as f32 + 0.5;
+        painter.line_segment(
+            [Pos2::new(px, rect.center().y - h), Pos2::new(px, rect.center().y + h)],
+            Stroke::new(1.0, theme::LCD_TEXT.gamma_multiply(0.7)),
+        );
+    }
+}
+
+/// Glowing vertical cursor at `frac` (0..1) across `rect`.
+pub fn screen_playhead(painter: &egui::Painter, rect: Rect, frac: f32) {
+    let x = rect.left() + frac.clamp(0.0, 1.0) * rect.width();
+    screen_trace(painter, vec![Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], theme::ACCENT);
 }

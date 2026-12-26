@@ -1,5 +1,6 @@
 use super::{PortKind, PortSpec};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx};
+use crate::widgets;
 use egui::{Sense, Stroke, Ui, vec2};
 
 // Matrix Pattern Sequencer: a 16-step CV/gate sequencer (curve + gate only,
@@ -35,7 +36,47 @@ pub fn default_params() -> Vec<f32> {
     p
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| editor(params, ui, changes));
+        ui.add_space(8.0);
+        screen(params, live, ui);
+    });
+}
+
+/// The pattern with the playing step picked out, and the CV being sent.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    let height = ui.available_height().min(100.0);
+    let Some((painter, area)) = widgets::screen_fit(ui, 180.0, 420.0, height) else {
+        return;
+    };
+    let plot = egui::Rect::from_min_max(egui::pos2(area.left(), area.top() + 14.0), area.right_bottom());
+    let width = plot.width() / STEPS as f32;
+    let now = (live[0] as usize).checked_sub(1);
+    for step in 0..STEPS {
+        let x = plot.left() + step as f32 * width;
+        let column = egui::Rect::from_min_max(egui::pos2(x + 1.0, plot.top()), egui::pos2(x + width - 1.0, plot.bottom()));
+        if now == Some(step) {
+            painter.rect_filled(column, 0.0, crate::theme::ACCENT.gamma_multiply(0.25));
+        }
+        let on = params[GATE_BASE + step] >= 0.5;
+        let value = if on { params[VALUE_BASE + step].clamp(0.0, 1.0) } else { 0.0 };
+        let top = column.bottom() - (value * column.height()).max(2.0);
+        let color = if now == Some(step) {
+            crate::theme::ACCENT
+        } else {
+            crate::theme::LCD_TEXT.gamma_multiply(if on { 0.9 } else { 0.2 })
+        };
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(column.left(), top), column.max), 0.0, color);
+    }
+    let text = match now {
+        Some(step) => format!("STEP {}  CV {:+.2}", step + 1, live[1]),
+        None => "STOPPED".to_string(),
+    };
+    widgets::screen_text(&painter, area.left_top(), egui::Align2::LEFT_TOP, &text);
+}
+
+fn editor(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     ui.horizontal(|ui| {
         for step in 0..STEPS {
             let gate_idx = GATE_BASE + step;
@@ -100,6 +141,8 @@ pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>
 pub struct Dsp {
     params: [f32; STEPS * 2 + 1],
     last_step: i64,
+    playing: bool,
+    cv: f32,
 }
 
 impl Dsp {
@@ -108,11 +151,20 @@ impl Dsp {
         for (i, slot) in p.iter_mut().enumerate() {
             *slot = params.get(i).copied().unwrap_or(if i == GATE_LEN { 0.5 } else { 0.0 });
         }
-        Self { params: p, last_step: -1 }
+        Self { params: p, last_step: -1, playing: false, cv: 0.0 }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        if self.playing && self.last_step >= 0 {
+            m[0] = (self.last_step.rem_euclid(STEPS as i64) + 1) as f32;
+            m[1] = self.cv;
+        }
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index < self.params.len() {
             self.params[index] = value;
@@ -127,7 +179,9 @@ impl DeviceDsp for Dsp {
         ctx: &ProcessCtx,
     ) {
         let (cv_out, gate_out) = outputs.split_at_mut(1);
+        self.playing = ctx.playing;
         if !ctx.playing {
+            self.cv = 0.0;
             cv_out[0][..frames].fill(0.0);
             gate_out[0][..frames].fill(0.0);
             return;
@@ -150,6 +204,7 @@ impl DeviceDsp for Dsp {
                 gate_out[0][i] = 0.0;
             }
             self.last_step = step;
+            self.cv = cv_out[0][i];
         }
     }
 }

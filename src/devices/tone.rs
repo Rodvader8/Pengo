@@ -1,5 +1,5 @@
 use super::{PortKind, PortSpec, Smoothed, polyblep};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx, peak};
 use crate::widgets;
 use egui::Ui;
 
@@ -21,7 +21,7 @@ pub fn default_params() -> Vec<f32> {
     vec![0.0, 220.0, 0.25]
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     ui.horizontal_centered(|ui| {
         let mut saw = params[0] >= 0.5;
         let label = if saw { "SAW" } else { "SINE" };
@@ -36,7 +36,33 @@ pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>
         if widgets::knob(ui, &mut params[2], 0.0..=1.0, 0.25, false, "LEVEL").changed() {
             changes.push((2, params[2]));
         }
+        ui.add_space(8.0);
+        screen(params, live, ui);
     });
+}
+
+/// Two cycles of the chosen wave at the set level, with the output meter.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 140.0, 360.0, 108.0) else {
+        return;
+    };
+    let bar = egui::Rect::from_min_max(egui::pos2(area.right() - 8.0, area.top()), area.right_bottom());
+    widgets::screen_bar(&painter, bar, widgets::level_norm(live[0]), false);
+    let plot = egui::Rect::from_min_max(
+        egui::pos2(area.left(), area.top() + 14.0),
+        egui::pos2(bar.left() - 6.0, area.bottom()),
+    );
+    let saw = params[0] >= 0.5;
+    let points = (0..=plot.width() as usize)
+        .map(|x| {
+            let phase = (x as f32 / plot.width() * 2.0).fract();
+            let v = if saw { 2.0 * phase - 1.0 } else { (phase * std::f32::consts::TAU).sin() };
+            egui::pos2(plot.left() + x as f32, plot.center().y - v * params[2] * plot.height() / 2.0)
+        })
+        .collect();
+    widgets::screen_trace(&painter, points, crate::theme::LCD_TEXT);
+    let text = format!("{:.0} Hz", params[1]);
+    widgets::screen_text(&painter, area.left_top(), egui::Align2::LEFT_TOP, &text);
 }
 
 pub struct Dsp {
@@ -44,6 +70,7 @@ pub struct Dsp {
     saw: bool,
     freq: Smoothed,
     level: Smoothed,
+    peak: f32,
 }
 
 impl Dsp {
@@ -53,11 +80,18 @@ impl Dsp {
             saw: params[0] >= 0.5,
             freq: Smoothed::new(params[1]),
             level: Smoothed::new(params[2]),
+            peak: 0.0,
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        m[0] = self.peak;
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         match index {
             0 => self.saw = value >= 0.5,
@@ -93,6 +127,7 @@ impl DeviceDsp for Dsp {
             }
         }
         right[0][..frames].copy_from_slice(&left[0][..frames]);
+        self.peak = peak(&left[0][..frames]);
     }
 }
 

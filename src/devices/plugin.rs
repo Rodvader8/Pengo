@@ -1,5 +1,5 @@
 use super::{PortKind, PortSpec, cv_to_note};
-use crate::graph::{DeviceDsp, DeviceId, MAX_BLOCK, ProcessCtx};
+use crate::graph::{DeviceDsp, DeviceId, MAX_BLOCK, METERS, Meters, ProcessCtx, peak};
 use crate::plugin_host::{self, ParamInfo};
 use crate::widgets;
 use egui::{RichText, Ui};
@@ -44,6 +44,7 @@ pub fn front_ui(
     custom_label: Option<&str>,
     params: &mut [f32],
     samples: &mut [Option<PathBuf>],
+    live: &Meters,
     ui: &mut Ui,
     changes: &mut Vec<(usize, f32)>,
 ) -> bool {
@@ -110,6 +111,8 @@ pub fn front_ui(
                     plugin_changed = true;
                 }
             }
+            ui.add_space(8.0);
+            screen(live, ui);
         });
 
         // Generic knob panel from the plugin's parameter metadata.
@@ -166,6 +169,20 @@ pub fn front_ui(
     plugin_changed
 }
 
+/// Stereo output meters for whatever the plugin is playing.
+fn screen(live: &Meters, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 160.0, 420.0, 30.0) else {
+        return;
+    };
+    let row_h = (area.height() - 2.0) / 2.0;
+    for (i, name) in ["L", "R"].into_iter().enumerate() {
+        let top = area.top() + i as f32 * (row_h + 2.0);
+        widgets::screen_text(&painter, egui::pos2(area.left(), top + row_h / 2.0), egui::Align2::LEFT_CENTER, name);
+        let bar = egui::Rect::from_min_max(egui::pos2(area.left() + 12.0, top), egui::pos2(area.right(), top + row_h));
+        widgets::screen_hbar(&painter, bar, widgets::level_norm(live[i]));
+    }
+}
+
 pub struct Dsp {
     plugin: Option<Arc<Mutex<Plugin>>>,
     param_ids: Vec<u32>,
@@ -174,6 +191,7 @@ pub struct Dsp {
     last_playing: bool,
     seq_gate_on: bool,
     seq_gate_note: u8,
+    peaks: [f32; 2],
 }
 
 impl Dsp {
@@ -197,11 +215,18 @@ impl Dsp {
             last_playing: false,
             seq_gate_on: false,
             seq_gate_note: 0,
+            peaks: [0.0; 2],
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        m[..2].copy_from_slice(&self.peaks);
+        m
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if let (Some(plugin), Some(id)) = (&self.plugin, self.param_ids.get(index))
             && let Ok(mut plugin) = plugin.try_lock()
@@ -286,6 +311,7 @@ impl DeviceDsp for Dsp {
         let Some(Ok(mut plugin)) = self.plugin.as_ref().map(|p| p.try_lock()) else {
             outputs[0][..frames].fill(0.0);
             outputs[1][..frames].fill(0.0);
+            self.peaks = [0.0; 2];
             return;
         };
 
@@ -317,6 +343,7 @@ impl DeviceDsp for Dsp {
             outputs[0][..frames].fill(0.0);
             outputs[1][..frames].fill(0.0);
         }
+        self.peaks = [peak(&outputs[0][..frames]), peak(&outputs[1][..frames])];
     }
 }
 

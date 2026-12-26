@@ -212,6 +212,24 @@ impl Rack {
 
     /// Connects if the port kinds match and no cycle results. An input can
     /// only have one source; connecting replaces its existing cable.
+    /// Cable a Player's CV/GATE outputs into an instrument's SEQ CV / SEQ GATE
+    /// inputs. Does nothing if the target has no such pair or either jack is
+    /// already taken.
+    pub fn cable_player(&mut self, player: DeviceId, target: DeviceId) {
+        let Some(kind) = self.devices.iter().find(|d| d.id == target).map(|d| d.kind) else {
+            return;
+        };
+        let inputs = devices::inputs(kind);
+        let jacks = ["SEQ CV", "SEQ GATE"].map(|name| inputs.iter().position(|p| p.name == name));
+        let [Some(cv), Some(gate)] = jacks else { return };
+        if [cv, gate].iter().any(|&port| self.connections.iter().any(|c| c.to == InPort { device: target, port })) {
+            return;
+        }
+        for (out, port) in [cv, gate].into_iter().enumerate() {
+            self.connect(OutPort { device: player, port: out }, InPort { device: target, port });
+        }
+    }
+
     pub fn connect(&mut self, from: OutPort, to: InPort) -> bool {
         let (Some(out_kind), Some(in_kind)) = (self.port_kind_out(from), self.port_kind_in(to))
         else {
@@ -384,7 +402,22 @@ pub struct ProcessCtx {
     pub start_beats: f64,
 }
 
+/// Live readings a device publishes for its faceplate screen, refreshed
+/// every block. Meaning is per kind. Levels are max-combined and smoothed;
+/// positions and other raw values (`devices::is_raw_meter`) pass as-is.
+pub const METERS: usize = 16;
+pub type Meters = [f32; METERS];
+
+/// Largest absolute sample in `buf`, for level meters.
+pub fn peak(buf: &[f32]) -> f32 {
+    buf.iter().fold(0.0, |m, s| m.max(s.abs()))
+}
+
 pub trait DeviceDsp: Send {
+    fn meters(&self) -> Meters {
+        [0.0; METERS]
+    }
+
     fn set_param(&mut self, index: usize, value: f32);
     fn note_on(&mut self, _note: u8, _velocity: f32) {}
     fn note_off(&mut self, _note: u8) {}
@@ -535,6 +568,11 @@ impl CompiledGraph {
         self.nodes.iter().find(|node| node.id == id).map(|node| node.output_peak)
     }
 
+    /// The device's live screen readings from the last block.
+    pub fn device_meters(&self, id: DeviceId) -> Meters {
+        self.nodes.iter().find(|node| node.id == id).map_or([0.0; METERS], |node| node.dsp.meters())
+    }
+
     /// Ids of every node of `kind`, in graph (topological) order - used to
     /// assign each Line Mixer instance a stable meter slot for the
     /// duration of one audio callback (see `engine.rs`).
@@ -600,6 +638,24 @@ mod tests {
         graph.process(frames, &ctx());
         let node = graph.nodes.iter().find(|n| n.kind == DeviceKind::Synth).unwrap();
         peak(&node.out_scratch[0][..frames])
+    }
+
+    #[test]
+    fn a_new_player_is_cabled_into_the_instrument_without_stealing_a_jack() {
+        let mut rack = Rack::new();
+        let synth = rack.add_device(DeviceKind::Synth);
+        let first = rack.add_device(DeviceKind::Arpeggiator);
+        let second = rack.add_device(DeviceKind::Arpeggiator);
+        let cabled = |rack: &Rack| {
+            rack.connections.iter().filter(|c| c.to.device == synth).map(|c| c.from.device).collect::<Vec<_>>()
+        };
+        rack.cable_player(first, synth);
+        rack.cable_player(second, synth);
+        assert_eq!(cabled(&rack), [first, first]);
+        // Without a track of its own no keys or clips would ever reach it.
+        let mut song = crate::song::Song::default();
+        song.sync_tracks(&rack);
+        assert!(song.tracks.iter().any(|t| t.device == first));
     }
 
     #[test]

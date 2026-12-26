@@ -1,5 +1,5 @@
 use super::{Adsr, EnvStage, PortKind, PortSpec, Smoothed, Svf, cv_to_note, sample_slot_button};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx, peak};
 use crate::sample::{SampleCache, SampleData};
 use crate::widgets;
 use egui::Ui;
@@ -49,6 +49,7 @@ pub fn front_ui(
     params: &mut [f32],
     samples: &mut [Option<PathBuf>],
     cache: &mut SampleCache,
+    live: &Meters,
     ui: &mut Ui,
     changes: &mut Vec<(usize, f32)>,
 ) -> bool {
@@ -129,8 +130,38 @@ pub fn front_ui(
         knob(ui, 6, 0.01..=4.0, 0.3, true, "REL");
         widgets::divider_v(ui, 62.0);
         knob(ui, 7, 0.0..=1.0, 0.8, false, "LEVEL");
+        ui.add_space(8.0);
+        screen(samples, cache, live, ui);
     });
     samples_changed
+}
+
+/// The sounding sample with its play position, and the output meter.
+fn screen(samples: &[Option<PathBuf>], cache: &mut SampleCache, live: &Meters, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 140.0, 420.0, 108.0) else {
+        return;
+    };
+    let bar = egui::Rect::from_min_max(egui::pos2(area.right() - 8.0, area.top()), area.right_bottom());
+    widgets::screen_bar(&painter, bar, widgets::level_norm(live[0]), false);
+    let plot = egui::Rect::from_min_max(
+        egui::pos2(area.left(), area.top() + 14.0),
+        egui::pos2(bar.left() - 6.0, area.bottom()),
+    );
+    let playing = (live[2] as usize).checked_sub(1);
+    let path = playing
+        .and_then(|slot| samples.get(slot)?.as_ref())
+        .or_else(|| samples.iter().find_map(|s| s.as_ref()));
+    let (text, data) = match path.and_then(|p| Some((p, cache.get_or_load(p)?))) {
+        Some((p, data)) => (p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), Some(data)),
+        None => ("NO SAMPLE".to_string(), None),
+    };
+    if let Some(data) = data {
+        widgets::screen_wave(&painter, plot, &data.channels[0]);
+        if playing.is_some() {
+            widgets::screen_playhead(&painter, plot, live[1]);
+        }
+    }
+    widgets::screen_text(&painter, area.left_top(), egui::Align2::LEFT_TOP, &text);
 }
 
 #[derive(Clone, Copy)]
@@ -177,6 +208,7 @@ pub struct Dsp {
     seq_gate_note: u8,
     /// Live pitch bend in semitones (performance state, not a param).
     bend: f32,
+    peak: f32,
 }
 
 impl Dsp {
@@ -193,11 +225,26 @@ impl Dsp {
             seq_gate_on: false,
             seq_gate_note: 0,
             bend: 0.0,
+            peak: 0.0,
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        let mut m = [0.0; METERS];
+        m[0] = self.peak;
+        // Follow the newest voice.
+        let newest = self.voices.iter().filter(|v| v.active()).max_by_key(|v| v.age);
+        if let Some(v) = newest
+            && let Some(sample) = &self.slots[v.slot]
+        {
+            m[1] = (v.pos / sample.frames().max(1) as f64).min(1.0) as f32;
+            m[2] = (v.slot + 1) as f32;
+        }
+        m
+    }
+
     fn pitch_bend(&mut self, semitones: f32) {
         self.bend = semitones;
     }
@@ -320,6 +367,7 @@ impl DeviceDsp for Dsp {
             left[0][i] *= level;
             right[0][i] *= level;
         }
+        self.peak = peak(&left[0][..frames]).max(peak(&right[0][..frames]));
     }
 }
 

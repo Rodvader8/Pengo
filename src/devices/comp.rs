@@ -1,6 +1,8 @@
 use crate::devices::{PortSpec, STEREO_IN};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{METERS, Meters, DeviceDsp, ProcessCtx};
 use crate::widgets;
+use crate::theme;
+use egui::{Align2, Pos2, Rect, Stroke};
 use egui::Ui;
 
 // Compressor: feed-forward, peak-detecting, stereo-linked.
@@ -26,8 +28,78 @@ pub fn default_params() -> Vec<f32> {
     vec![-18.0, 4.0, 10.0, 200.0, 0.0, 0.0, 0.0, 1.0]
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+/// Static soft-knee curve (Giannoulis et al.): gain change in dB for a
+/// detector level in dB. Shared by the audio path and the screen.
+fn gain_computer(level_db: f32, threshold_db: f32, ratio: f32, knee_db: f32) -> f32 {
+    let over = level_db - threshold_db;
+    let half_knee = (knee_db * 0.5).max(0.0);
+    let slope = 1.0 / ratio - 1.0;
+    if half_knee <= 0.0 {
+        if over > 0.0 { over * slope } else { 0.0 }
+    } else if over <= -half_knee {
+        0.0
+    } else if over >= half_knee {
+        over * slope
+    } else {
+        slope * (over + half_knee).powi(2) / (2.0 * knee_db)
+    }
+}
+
+/// Transfer curve with a dot riding the live level, plus IN / GR / OUT.
+fn screen(params: &[f32], live: &Meters, ui: &mut Ui) {
+    let width = (ui.available_width() - 480.0).clamp(190.0, 300.0);
+    let (painter, area) = widgets::screen(ui, egui::vec2(width, 116.0));
+    let graph = Rect::from_min_size(area.min, egui::vec2(area.width() - 96.0, area.height()));
+    let at = |input_db: f32, output_db: f32| {
+        Pos2::new(
+            graph.left() + (input_db + 48.0) / 48.0 * graph.width(),
+            graph.bottom() - (output_db.clamp(-48.0, 0.0) + 48.0) / 48.0 * graph.height(),
+        )
+    };
+    let faint = Stroke::new(1.0, theme::LCD_TEXT.gamma_multiply(0.2));
+    painter.line_segment([at(-48.0, -48.0), at(0.0, 0.0)], faint);
+    painter.line_segment([at(params[0], -48.0), at(params[0], 0.0)], faint);
+    let curve = (0..=48)
+        .map(|i| {
+            let x = i as f32 - 48.0;
+            at(x, x + gain_computer(x, params[0], params[1], params[5]) + params[4])
+        })
+        .collect();
+    widgets::screen_trace(&painter, curve, theme::LCD_TEXT);
+
+    let [input, output, reduction, ..] = *live;
+    let reduction_db = -20.0 * (1.0 - reduction).max(1e-3).log10();
+    if input > 0.004 {
+        let x = (20.0 * input.log10()).clamp(-48.0, 0.0);
+        let dot = at(x, x - reduction_db + params[4]);
+        painter.circle_filled(dot, 6.0, theme::ACCENT.gamma_multiply(0.3));
+        painter.circle_filled(dot, 3.0, theme::ACCENT);
+    }
+    widgets::screen_text(&painter, graph.left_top(), Align2::LEFT_TOP, &format!("{:.1}:1", params[1]));
+
+    let bars = [
+        ("IN", widgets::level_norm(input), false),
+        ("GR", reduction_db / 24.0, true),
+        ("OUT", widgets::level_norm(output), false),
+    ];
+    for (i, (label, value, from_top)) in bars.into_iter().enumerate() {
+        let x = graph.right() + 12.0 + i as f32 * 30.0;
+        let bar = Rect::from_min_max(Pos2::new(x, area.top()), Pos2::new(x + 18.0, area.bottom() - 22.0));
+        widgets::screen_bar(&painter, bar, value, from_top);
+        widgets::screen_text(&painter, Pos2::new(bar.center().x, area.bottom() - 10.0), Align2::CENTER_BOTTOM, label);
+    }
+    widgets::screen_text(
+        &painter,
+        Pos2::new(graph.right() + 51.0, area.bottom() + 1.0),
+        Align2::CENTER_BOTTOM,
+        &format!("-{:.1} dB", reduction_db.abs()),
+    );
+}
+
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     ui.horizontal_centered(|ui| {
+        screen(params, live, ui);
+        ui.add_space(8.0);
         let mut knob = |ui: &mut Ui, idx: usize, range: std::ops::RangeInclusive<f32>, default: f32, log: bool, label: &str| {
             if widgets::knob(ui, &mut params[idx], range, default, log, label).changed() {
                 changes.push((idx, params[idx]));
@@ -58,6 +130,7 @@ pub struct Dsp {
     params: [f32; 8],
     envelope: f32,
     gain: f32,
+    meters: Meters,
 }
 
 impl Dsp {
@@ -73,11 +146,16 @@ impl Dsp {
             params: p,
             envelope: 0.0,
             gain: 1.0,
+            meters: [0.0; METERS],
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        self.meters
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index < 8 {
             self.params[index] = value;
@@ -97,7 +175,8 @@ impl DeviceDsp for Dsp {
         let attack = 1.0 - (-1.0 / (attack_ms as f64 / 1000.0 * sr)).exp() as f32;
         let release = 1.0 - (-1.0 / (release_ms as f64 / 1000.0 * sr)).exp() as f32;
         let makeup = 10f32.powf(makeup_db / 20.0);
-        let half_knee = (knee_db * 0.5).max(0.0);
+        let mut min_gain = 1.0f32;
+        let (mut in_peak, mut out_peak) = (0.0f32, 0.0f32);
         let use_sidechain = sidechain >= 0.5;
 
         for i in 0..frames {
@@ -115,20 +194,7 @@ impl DeviceDsp for Dsp {
             }
 
             let level_db = 20.0 * (self.envelope.max(1e-6)).log10();
-            let over = level_db - threshold_db;
-            // Soft-knee gain curve (Giannoulis et al.): below the knee, no
-            // reduction; above it, the same hard-knee formula as before
-            // (knee_db=0 collapses this branch structure to exactly the old
-            // behaviour); inside the knee, a quadratic blend between the two.
-            let gain_db = if half_knee <= 0.0 {
-                if over > 0.0 { over * (1.0 / ratio - 1.0) } else { 0.0 }
-            } else if over <= -half_knee {
-                0.0
-            } else if over >= half_knee {
-                over * (1.0 / ratio - 1.0)
-            } else {
-                (1.0 / ratio - 1.0) * (over + half_knee).powi(2) / (2.0 * knee_db)
-            };
+            let gain_db = gain_computer(level_db, threshold_db, ratio, knee_db);
             let target_gain = 10f32.powf(gain_db / 20.0);
             // Smooth gain: attack when clamping down, release when recovering.
             let coeff = if target_gain < self.gain { attack } else { release };
@@ -138,8 +204,12 @@ impl DeviceDsp for Dsp {
                 let dry = inputs[ch][i];
                 let wet = dry * self.gain * makeup;
                 outputs[ch][i] = dry * (1.0 - mix) + wet * mix;
+                in_peak = in_peak.max(dry.abs());
+                out_peak = out_peak.max(outputs[ch][i].abs());
             }
+            min_gain = min_gain.min(self.gain);
         }
+        self.meters[..3].copy_from_slice(&[in_peak, out_peak, 1.0 - min_gain]);
     }
 }
 

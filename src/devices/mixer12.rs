@@ -1,5 +1,5 @@
 use super::{PortSpec, STEREO_IN, Smoothed};
-use crate::graph::{DeviceDsp, ProcessCtx};
+use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx};
 use crate::widgets;
 use egui::{RichText, Ui};
 
@@ -56,7 +56,7 @@ pub fn default_params() -> Vec<f32> {
     p
 }
 
-pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
+pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
     ui.horizontal(|ui| {
         for ch in 0..CHANNELS {
             ui.vertical(|ui| {
@@ -88,7 +88,32 @@ pub fn front_ui(params: &mut [f32], ui: &mut Ui, changes: &mut Vec<(usize, f32)>
         if widgets::knob(ui, &mut params[master_idx], 0.0..=1.0, 0.8, false, "MASTER").changed() {
             changes.push((master_idx, params[master_idx]));
         }
+        ui.add_space(8.0);
+        screen(live, ui);
     });
+}
+
+/// A level meter for each channel and the stereo master.
+fn screen(live: &Meters, ui: &mut Ui) {
+    let Some((painter, area)) = widgets::screen_fit(ui, 200.0, 330.0, 150.0) else {
+        return;
+    };
+    let column = (area.width() - 8.0) / (CHANNELS + 2) as f32;
+    for (i, &level) in live.iter().take(CHANNELS + 2).enumerate() {
+        // A small gap sets the master pair apart.
+        let x = area.left() + i as f32 * column + if i >= CHANNELS { 8.0 } else { 0.0 };
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(x + 2.0, area.top()),
+            egui::pos2(x + column - 2.0, area.bottom() - 14.0),
+        );
+        widgets::screen_bar(&painter, bar, widgets::level_norm(level), false);
+        let label = match i {
+            i if i < CHANNELS => format!("{}", i + 1),
+            i if i == CHANNELS => "L".into(),
+            _ => "R".into(),
+        };
+        widgets::screen_text(&painter, egui::pos2(bar.center().x, area.bottom()), egui::Align2::CENTER_BOTTOM, &label);
+    }
 }
 
 pub struct Dsp {
@@ -96,6 +121,7 @@ pub struct Dsp {
     pans: [f32; CHANNELS],
     mutes: [f32; CHANNELS],
     master: Smoothed,
+    meters: Meters,
 }
 
 impl Dsp {
@@ -105,11 +131,16 @@ impl Dsp {
             pans: std::array::from_fn(|ch| params[ch * 3 + 1]),
             mutes: std::array::from_fn(|ch| params[ch * 3 + 2]),
             master: Smoothed::new(params[CHANNELS * 3]),
+            meters: [0.0; METERS],
         }
     }
 }
 
 impl DeviceDsp for Dsp {
+    fn meters(&self) -> Meters {
+        self.meters
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         if index == CHANNELS * 3 {
             self.master.target = value;
@@ -130,6 +161,7 @@ impl DeviceDsp for Dsp {
         frames: usize,
         ctx: &ProcessCtx,
     ) {
+        self.meters = [0.0; METERS];
         for i in 0..frames {
             let master = self.master.next(ctx.sample_rate);
             let mut sum = [0.0f32; 2];
@@ -141,11 +173,16 @@ impl DeviceDsp for Dsp {
                 let level = self.levels[ch].next(ctx.sample_rate);
                 // Equal-power pan.
                 let angle = (self.pans[ch] + 1.0) * std::f32::consts::FRAC_PI_4;
-                sum[0] += inputs[ch * 2][i] * level * angle.cos();
-                sum[1] += inputs[ch * 2 + 1][i] * level * angle.sin();
+                let l = inputs[ch * 2][i] * level * angle.cos();
+                let r = inputs[ch * 2 + 1][i] * level * angle.sin();
+                self.meters[ch] = self.meters[ch].max(l.abs()).max(r.abs());
+                sum[0] += l;
+                sum[1] += r;
             }
             outputs[0][i] = sum[0] * master;
             outputs[1][i] = sum[1] * master;
+            self.meters[CHANNELS] = self.meters[CHANNELS].max(outputs[0][i].abs());
+            self.meters[CHANNELS + 1] = self.meters[CHANNELS + 1].max(outputs[1][i].abs());
         }
     }
 }

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 // Device catalogue. One module per device; this file only dispatches.
 // To add a device: see .claude/skills/add-device.
 
+mod arp;
 mod comp;
 mod delay;
 mod drum_sampler;
@@ -47,6 +48,7 @@ pub enum DeviceKind {
     Pulsar,
     SpiderCv,
     Matrix,
+    Arpeggiator,
 }
 
 /// Order shown in the CREATE palette.
@@ -70,6 +72,7 @@ pub const ALL_KINDS: &[DeviceKind] = &[
     DeviceKind::Pulsar,
     DeviceKind::SpiderCv,
     DeviceKind::Matrix,
+    DeviceKind::Arpeggiator,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,6 +124,7 @@ pub fn name(kind: DeviceKind) -> &'static str {
         DeviceKind::Pulsar => "Dual LFO",
         DeviceKind::SpiderCv => "CV Merger & Splitter",
         DeviceKind::Matrix => "Step Sequencer",
+        DeviceKind::Arpeggiator => "Arpeggiator",
     }
 }
 
@@ -154,6 +158,7 @@ pub fn preset_slug(kind: DeviceKind) -> &'static str {
         DeviceKind::Pulsar => "pulsar",
         DeviceKind::SpiderCv => "spider_cv",
         DeviceKind::Matrix => "matrix",
+        DeviceKind::Arpeggiator => "arpeggiator",
     }
 }
 
@@ -169,6 +174,7 @@ pub fn playable(kind: DeviceKind) -> bool {
             | DeviceKind::OctoRex
             | DeviceKind::PluginHost
             | DeviceKind::DrumMachine
+            | DeviceKind::Arpeggiator
     )
 }
 
@@ -237,6 +243,7 @@ pub fn inputs(kind: DeviceKind) -> &'static [PortSpec] {
         DeviceKind::Compressor => &comp::INPUTS,
         DeviceKind::SpiderCv => &spider_cv::INPUTS,
         DeviceKind::Matrix => &[],
+        DeviceKind::Arpeggiator => &[],
         DeviceKind::Delay | DeviceKind::Reverb | DeviceKind::Eq2 | DeviceKind::GainTool => {
             &STEREO_IN
         }
@@ -251,6 +258,7 @@ pub fn outputs(kind: DeviceKind) -> &'static [PortSpec] {
         // outputs). Spider CV has no audio ports on either side.
         DeviceKind::Pulsar => &pulsar::OUTPUTS,
         DeviceKind::Matrix => &matrix::OUTPUTS,
+        DeviceKind::Arpeggiator => &arp::OUTPUTS,
         DeviceKind::SpiderCv => &spider_cv::OUTPUTS,
         _ => &STEREO_OUT,
     }
@@ -277,6 +285,20 @@ pub fn default_params(kind: DeviceKind) -> Vec<f32> {
         DeviceKind::Pulsar => pulsar::default_params(),
         DeviceKind::SpiderCv => spider_cv::default_params(),
         DeviceKind::Matrix => matrix::default_params(),
+        DeviceKind::Arpeggiator => arp::default_params(),
+    }
+}
+
+/// Screen readings that are positions or signed values, not levels: the
+/// latest one wins, with no peak hold or fall-off.
+pub fn is_raw_meter(kind: DeviceKind, index: usize) -> bool {
+    match kind {
+        DeviceKind::Pulsar | DeviceKind::Matrix | DeviceKind::Arpeggiator => true,
+        DeviceKind::Delay | DeviceKind::Sampler | DeviceKind::MultiSampler => index == 1 || index == 2,
+        DeviceKind::Rex => index == 1,
+        DeviceKind::OctoRex => index >= 1,
+        DeviceKind::DrumMachine | DeviceKind::DrumSampler => index == 0,
+        _ => false,
     }
 }
 
@@ -308,6 +330,7 @@ pub fn height_units(kind: DeviceKind) -> u32 {
         DeviceKind::Compressor => 2,
         DeviceKind::Pulsar => 2,
         DeviceKind::Matrix => 2,
+        DeviceKind::Arpeggiator => 2,
         _ => 1,
     }
 }
@@ -333,12 +356,14 @@ pub fn panel_color(kind: DeviceKind) -> Color32 {
         DeviceKind::Pulsar => Color32::from_rgb(54, 50, 70),
         DeviceKind::SpiderCv => Color32::from_rgb(46, 54, 58),
         DeviceKind::Matrix => Color32::from_rgb(58, 46, 62),
+        DeviceKind::Arpeggiator => Color32::from_rgb(44, 66, 66),
     }
 }
 
 /// Paints the front-panel controls. Returns changed params as
 /// (param index, new value) plus whether any sample slot changed (which
 /// requires a graph recompile).
+#[allow(clippy::too_many_arguments)]
 pub fn front_ui(
     kind: DeviceKind,
     id: crate::graph::DeviceId,
@@ -346,42 +371,44 @@ pub fn front_ui(
     params: &mut [f32],
     samples: &mut [Option<PathBuf>],
     cache: &mut SampleCache,
+    live: &crate::graph::Meters,
     ui: &mut Ui,
 ) -> (Vec<(usize, f32)>, bool) {
     let mut changes = Vec::new();
     let mut samples_changed = false;
     match kind {
-        DeviceKind::Synth => synth::front_ui(params, ui, &mut changes),
+        DeviceKind::Synth => synth::front_ui(params, live, ui, &mut changes),
         DeviceKind::Sampler => {
-            samples_changed = sampler::front_ui(params, samples, cache, ui, &mut changes);
+            samples_changed = sampler::front_ui(params, samples, cache, live, ui, &mut changes);
         }
         DeviceKind::MultiSampler => {
-            samples_changed = multi_sampler::front_ui(params, samples, cache, ui, &mut changes);
+            samples_changed = multi_sampler::front_ui(params, samples, cache, live, ui, &mut changes);
         }
         DeviceKind::DrumSampler => {
-            samples_changed = drum_sampler::front_ui(params, samples, cache, ui, &mut changes);
+            samples_changed = drum_sampler::front_ui(params, samples, cache, live, ui, &mut changes);
         }
         DeviceKind::Rex => {
-            samples_changed = rex::front_ui(params, samples, cache, ui, &mut changes);
+            samples_changed = rex::front_ui(params, samples, cache, live, ui, &mut changes);
         }
         DeviceKind::OctoRex => {
-            samples_changed = octo_rex::front_ui(params, samples, cache, ui, &mut changes);
+            samples_changed = octo_rex::front_ui(params, samples, cache, live, ui, &mut changes);
         }
         DeviceKind::PluginHost => {
-            samples_changed = plugin::front_ui(id, custom_label, params, samples, ui, &mut changes);
+            samples_changed = plugin::front_ui(id, custom_label, params, samples, live, ui, &mut changes);
         }
-        DeviceKind::DrumMachine => drums::front_ui(params, ui, &mut changes),
-        DeviceKind::ToneGen => tone::front_ui(params, ui, &mut changes),
-        DeviceKind::Delay => delay::front_ui(params, ui, &mut changes),
-        DeviceKind::Reverb => reverb::front_ui(params, ui, &mut changes),
-        DeviceKind::Eq2 => eq::front_ui(params, ui, &mut changes),
-        DeviceKind::Compressor => comp::front_ui(params, ui, &mut changes),
-        DeviceKind::LineMixer => mixer6::front_ui(params, ui, &mut changes),
-        DeviceKind::LineMixer12 => mixer12::front_ui(params, ui, &mut changes),
-        DeviceKind::GainTool => gain::front_ui(params, ui, &mut changes),
-        DeviceKind::Pulsar => pulsar::front_ui(params, ui, &mut changes),
-        DeviceKind::SpiderCv => spider_cv::front_ui(ui),
-        DeviceKind::Matrix => matrix::front_ui(params, ui, &mut changes),
+        DeviceKind::DrumMachine => drums::front_ui(params, live, ui, &mut changes),
+        DeviceKind::ToneGen => tone::front_ui(params, live, ui, &mut changes),
+        DeviceKind::Delay => delay::front_ui(params, live, ui, &mut changes),
+        DeviceKind::Reverb => reverb::front_ui(params, live, ui, &mut changes),
+        DeviceKind::Eq2 => eq::front_ui(params, live, ui, &mut changes),
+        DeviceKind::Compressor => comp::front_ui(params, live, ui, &mut changes),
+        DeviceKind::LineMixer => mixer6::front_ui(params, live, ui, &mut changes),
+        DeviceKind::LineMixer12 => mixer12::front_ui(params, live, ui, &mut changes),
+        DeviceKind::GainTool => gain::front_ui(params, live, ui, &mut changes),
+        DeviceKind::Pulsar => pulsar::front_ui(params, live, ui, &mut changes),
+        DeviceKind::SpiderCv => spider_cv::front_ui(live, ui),
+        DeviceKind::Matrix => matrix::front_ui(params, live, ui, &mut changes),
+        DeviceKind::Arpeggiator => arp::front_ui(params, live, ui, &mut changes),
     }
     (changes, samples_changed)
 }
@@ -440,6 +467,7 @@ pub fn make_dsp(
         DeviceKind::Pulsar => Box::new(pulsar::Dsp::new(params)),
         DeviceKind::SpiderCv => Box::new(spider_cv::Dsp::new()),
         DeviceKind::Matrix => Box::new(matrix::Dsp::new(params)),
+        DeviceKind::Arpeggiator => Box::new(arp::Dsp::new(params)),
     }
 }
 
