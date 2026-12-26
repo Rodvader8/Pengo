@@ -290,6 +290,24 @@ fn audio_is_recorded_onto_an_audio_track() {
 }
 
 #[test]
+fn monitor_opens_the_input_and_closes_it_again() {
+    let mut harness = app_stepping(0.02);
+    create(&mut harness, "Audio Track");
+    // Fed by hand and silent: no microphone is opened.
+    let (capture, _input) = pengo::record::Capture::manual(8000, 2);
+    harness.state_mut().set_monitor_source(capture);
+    harness.run_steps(30);
+    assert!(!harness.state().is_monitoring(), "off until asked for");
+    harness.get_by_label("MONITOR").click();
+    harness.run_steps(30);
+    assert!(harness.state().is_monitoring());
+    shot(&mut harness, "audio_monitoring");
+    harness.get_by_label("MONITOR").click();
+    harness.run_steps(30);
+    assert!(!harness.state().is_monitoring());
+}
+
+#[test]
 fn a_mixer_channel_takes_and_loses_an_insert() {
     let mut harness = app_stepping(0.02);
     create(&mut harness, "Poly Synth");

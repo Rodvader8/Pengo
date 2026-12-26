@@ -6,12 +6,13 @@ use egui::Ui;
 
 // Audio Track: plays the recorded clips on its sequencer track. Recording
 // itself happens on the UI side (see record.rs).
-// Params: 0 level (linear), 1 input (0 input 1, 1 input 2, 2 stereo 1+2)
+// Params: 0 level (linear), 1 input (0 input 1, 1 input 2, 2 stereo 1+2),
+// 2 monitor (0/1)
 
 pub const INPUT_NAMES: [&str; 3] = ["INPUT 1", "INPUT 2", "STEREO 1+2"];
 
 pub fn default_params() -> Vec<f32> {
-    vec![1.0, 0.0]
+    vec![1.0, 0.0, 0.0]
 }
 
 pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Vec<(usize, f32)>) {
@@ -28,6 +29,14 @@ pub fn front_ui(params: &mut [f32], live: &Meters, ui: &mut Ui, changes: &mut Ve
         {
             params[1] = ((input + 1) % INPUT_NAMES.len()) as f32;
             changes.push((1, params[1]));
+        }
+        let mut monitor = params[2] >= 0.5;
+        if widgets::toggle_button(ui, &mut monitor, "MONITOR")
+            .on_hover_text("Hear the input through this track. Use headphones: with speakers, a mic will feed back")
+            .changed()
+        {
+            params[2] = f32::from(u8::from(monitor));
+            changes.push((2, params[2]));
         }
         ui.add_space(8.0);
         screen(live, ui);
@@ -60,6 +69,8 @@ pub struct Dsp {
     /// What the clips under this block add up to.
     block: [Vec<f32>; 2],
     peaks: [f32; 2],
+    input: usize,
+    monitoring: bool,
 }
 
 impl Dsp {
@@ -68,6 +79,8 @@ impl Dsp {
             level: Smoothed::new(params[0]),
             block: std::array::from_fn(|_| vec![0.0; crate::graph::MAX_BLOCK]),
             peaks: [0.0; 2],
+            input: params.get(1).copied().unwrap_or(0.0) as usize,
+            monitoring: params.get(2).is_some_and(|&m| m >= 0.5),
         }
     }
 }
@@ -80,8 +93,11 @@ impl DeviceDsp for Dsp {
     }
 
     fn set_param(&mut self, index: usize, value: f32) {
-        if index == 0 {
-            self.level.target = value;
+        match index {
+            0 => self.level.target = value,
+            1 => self.input = value as usize,
+            2 => self.monitoring = value >= 0.5,
+            _ => {}
         }
     }
 
@@ -102,6 +118,23 @@ impl DeviceDsp for Dsp {
             let fade = (seconds.min(to_end) / FADE_SECONDS).min(1.0) as f32;
             for (side, out) in self.block.iter_mut().enumerate() {
                 out[i] += region.data.interp(side, pos) * fade;
+            }
+        }
+    }
+
+    fn monitor(&mut self, input: &[Vec<f32>; 2], frames: usize) {
+        if !self.monitoring {
+            return;
+        }
+        // Stereo keeps the sides; a single input plays in both.
+        let sources = match self.input {
+            0 => [0, 0],
+            1 => [1, 1],
+            _ => [0, 1],
+        };
+        for (out, source) in self.block.iter_mut().zip(sources) {
+            for (sample, &live) in out[..frames].iter_mut().zip(&input[source][..frames]) {
+                *sample += live;
             }
         }
     }
@@ -129,6 +162,21 @@ mod tests {
     use super::*;
     use crate::sample::SampleData;
     use std::sync::Arc;
+
+    #[test]
+    fn the_input_is_heard_only_with_monitor_on() {
+        let input = [vec![0.25; 64], vec![0.75; 64]];
+        let ctx = ProcessCtx { sample_rate: 1000.0, tempo_bpm: 60.0, playing: false, start_beats: 0.0 };
+        let mut dsp = Dsp::new(&[1.0, 1.0, 0.0]);
+        let mut out = vec![vec![0.0; 64]; 2];
+        dsp.monitor(&input, 64);
+        dsp.process(&[], &mut out, 64, &ctx);
+        assert_eq!(out[0][10], 0.0);
+        dsp.set_param(2, 1.0);
+        dsp.monitor(&input, 64);
+        dsp.process(&[], &mut out, 64, &ctx);
+        assert_eq!((out[0][10], out[1][10]), (0.75, 0.75), "input 2 on both sides");
+    }
 
     #[test]
     fn a_clip_plays_from_its_start_and_stops_at_its_end() {

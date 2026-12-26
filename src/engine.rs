@@ -1,4 +1,5 @@
 use crate::devices::{self, DeviceKind, Smoothed};
+use crate::record::InputFeed;
 use crate::graph::{CompiledGraph, DeviceId, HARDWARE_ID, MAX_BLOCK, METERS, Meters, MIXER_CHANNELS, ProcessCtx};
 use crate::song::{AudioSpan, CompiledSong};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -17,6 +18,8 @@ pub enum Command {
     SetTempo(f64),
     SetLoop { enabled: bool, start: f64, end: f64 },
     SetClick(bool),
+    /// Start (or with None, stop) feeding the live input to the tracks.
+    Monitor(Option<Box<InputFeed>>),
     SetTimeSig {
         num: u32,
         denom: u32,
@@ -101,6 +104,7 @@ pub struct EngineHandle {
     trash: rtrb::Consumer<Box<CompiledGraph>>,
     songs: rtrb::Producer<Box<CompiledSong>>,
     song_trash: rtrb::Consumer<Box<CompiledSong>>,
+    feed_trash: rtrb::Consumer<Box<InputFeed>>,
     shared: Arc<Shared>,
     pub sample_rate: f64,
 }
@@ -127,6 +131,7 @@ impl EngineHandle {
     pub fn collect_trash(&mut self) {
         while self.trash.pop().is_ok() {}
         while self.song_trash.pop().is_ok() {}
+        while self.feed_trash.pop().is_ok() {}
     }
 
     pub fn position_beats(&self) -> f64 {
@@ -201,6 +206,7 @@ pub fn start() -> Result<(Engine, EngineHandle), String> {
     let (trash_tx, trash_rx) = rtrb::RingBuffer::new(8);
     let (song_tx, song_rx) = rtrb::RingBuffer::new(8);
     let (song_trash_tx, song_trash_rx) = rtrb::RingBuffer::new(8);
+    let (feed_trash_tx, feed_trash_rx) = rtrb::RingBuffer::new(8);
     let shared = Arc::new(Shared {
         playing: AtomicBool::new(false),
         position_bits: AtomicU64::new(0.0f64.to_bits()),
@@ -223,6 +229,7 @@ pub fn start() -> Result<(Engine, EngineHandle), String> {
         song_trash_tx,
         Arc::clone(&shared),
     );
+    state.feed_trash = Some(feed_trash_tx);
     let stream = device
         .build_output_stream(
             config,
@@ -243,6 +250,7 @@ pub fn start() -> Result<(Engine, EngineHandle), String> {
             trash: trash_rx,
             songs: song_tx,
             song_trash: song_trash_rx,
+            feed_trash: feed_trash_rx,
             shared,
             sample_rate,
         },
@@ -321,6 +329,10 @@ struct AudioState {
     strips: [ChannelStrip; MIXER_CHANNELS],
     master_level: Smoothed,
     return_level: Smoothed,
+    feed: Option<Box<InputFeed>>,
+    feed_trash: Option<rtrb::Producer<Box<InputFeed>>>,
+    /// Live input 1 and 2 for the block being processed.
+    live: [Vec<f32>; 2],
 }
 
 /// One Main Mixer strip (audio-thread side).
@@ -384,6 +396,9 @@ impl AudioState {
             strips: std::array::from_fn(|_| ChannelStrip::new()),
             master_level: Smoothed::new(0.8),
             return_level: Smoothed::new(0.8),
+            feed: None,
+            feed_trash: None,
+            live: std::array::from_fn(|_| vec![0.0; MAX_BLOCK]),
         }
     }
 
@@ -481,6 +496,12 @@ impl AudioState {
                 Command::Control { device, cc, value } => {
                     if let Some(graph) = &mut self.graph {
                         graph.control(device, cc, value);
+                    }
+                }
+                Command::Monitor(feed) => {
+                    let old = std::mem::replace(&mut self.feed, feed);
+                    if let (Some(old), Some(trash)) = (old, &mut self.feed_trash) {
+                        let _ = trash.push(old);
                     }
                 }
                 Command::SetMixer {
@@ -700,6 +721,9 @@ impl AudioState {
             }
 
             let total_frames = data.len() / channels;
+            if let Some(feed) = &mut self.feed {
+                feed.catch_up(total_frames, self.sample_rate);
+            }
             let mut offset = 0;
             while offset < total_frames {
                 let block = (total_frames - offset).min(MAX_BLOCK);
@@ -728,6 +752,10 @@ impl AudioState {
                     for region in &song.audio {
                         graph.play_audio(region, &span);
                     }
+                }
+                if let Some(feed) = &mut self.feed {
+                    feed.read(&mut self.live, block, self.sample_rate);
+                    graph.monitor(&self.live, block);
                 }
                 graph.process(block, &ctx);
                 for (slot, &id) in screen_ids.iter().enumerate() {

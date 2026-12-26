@@ -25,6 +25,78 @@ impl Capture {
     }
 }
 
+/// The live input on its way to the speakers, read by the audio thread.
+pub struct InputFeed {
+    samples: rtrb::Consumer<f32>,
+    rate: f64,
+    channels: usize,
+    /// The two input frames being interpolated between, and how far along.
+    from: [f32; 2],
+    to: [f32; 2],
+    along: f64,
+}
+
+impl InputFeed {
+    /// Call once per output callback, before reading. Skips what has piled
+    /// up, so the delay stays short. RT-safe.
+    pub fn catch_up(&mut self, frames: usize, output_rate: f64) {
+        let needed = (frames as f64 * self.rate / output_rate) as usize;
+        let waiting = self.samples.slots() / self.channels;
+        if waiting > needed + (self.rate * 0.1) as usize {
+            for _ in 0..(waiting - needed - (self.rate * 0.03) as usize) * self.channels {
+                let _ = self.samples.pop();
+            }
+        }
+    }
+
+    /// Fill `out` (input 1, input 2) at the output's sample rate, silent
+    /// where nothing has arrived. A mono input fills both. RT-safe.
+    pub fn read(&mut self, out: &mut [Vec<f32>; 2], frames: usize, output_rate: f64) {
+        let step = self.rate / output_rate;
+        for i in 0..frames {
+            while self.along >= 1.0 && self.samples.slots() >= self.channels {
+                let mut frame = [0.0; 2];
+                for channel in 0..self.channels {
+                    let sample = self.samples.pop().unwrap_or(0.0);
+                    if let Some(slot) = frame.get_mut(channel) {
+                        *slot = sample;
+                    }
+                }
+                if self.channels == 1 {
+                    frame[1] = frame[0];
+                }
+                self.from = self.to;
+                self.to = frame;
+                self.along -= 1.0;
+            }
+            let dry = self.along >= 1.0;
+            for (side, buffer) in out.iter_mut().enumerate() {
+                let mix = self.along as f32;
+                buffer[i] = if dry { 0.0 } else { self.from[side] + (self.to[side] - self.from[side]) * mix };
+            }
+            if !dry {
+                self.along += step;
+            }
+        }
+    }
+}
+
+impl Capture {
+    /// Hand the samples to the audio thread. The stream stays with the
+    /// caller: dropping it closes the input.
+    pub fn into_feed(self) -> (Option<cpal::Stream>, InputFeed) {
+        let feed = InputFeed {
+            samples: self.samples,
+            rate: f64::from(self.sample_rate),
+            channels: self.channels.max(1),
+            from: [0.0; 2],
+            to: [0.0; 2],
+            along: 1.0,
+        };
+        (self._stream, feed)
+    }
+}
+
 /// Start listening on the system's default input.
 pub fn open_input() -> Result<Capture, String> {
     let device = cpal::default_host()
@@ -173,6 +245,27 @@ pub fn default_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_feed_resamples_the_input_and_stays_close_behind_it() {
+        let (capture, mut input) = Capture::manual(1000, 1);
+        let (_, mut feed) = capture.into_feed();
+        let mut out = [vec![0.0; 400], vec![0.0; 400]];
+        for _ in 0..100 {
+            input.push(0.5).unwrap();
+        }
+        // Output at twice the input rate: 100 frames in last about 200.
+        feed.read(&mut out, 400, 2000.0);
+        assert_eq!((out[0][100], out[1][100]), (0.5, 0.5));
+        assert_eq!(out[0][300], 0.0, "nothing left to play");
+        // Seconds of backlog are dropped rather than played late.
+        for i in 0..5000 {
+            input.push(i as f32).unwrap();
+        }
+        feed.catch_up(100, 1000.0);
+        feed.read(&mut out, 100, 1000.0);
+        assert!(out[0][5] > 4800.0, "{}", out[0][5]);
+    }
 
     #[test]
     fn a_take_keeps_the_chosen_input_and_lines_up_with_the_song() {

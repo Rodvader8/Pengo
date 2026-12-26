@@ -391,8 +391,11 @@ files in `Music/Pengo Recordings` in your home folder, and are never overwritten
 or deleted by Pengo. Projects store their paths, so keep them where they are.
 
 Good to know:
-- You don't hear the input through Pengo while recording. Use your interface's
-  direct monitoring.
+- **MONITOR** plays the live input through this track, with or without
+  recording, so you hear it with the track's level and any effects. It's off
+  until you switch it on, and off again when a project is opened. Wear
+  headphones: a microphone next to speakers will feed back. Expect a small
+  delay; your interface's direct monitoring is tighter.
 - A take ends when the loop comes round. Switch **LOOP** off, or widen it, for
   a longer one.
 - Recorded audio keeps its own speed if you change the tempo.
@@ -688,7 +691,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-Audio recording has no input monitoring, punch-in, loop takes or latency compensation, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track.
+Audio recording has no punch-in, loop takes or latency compensation, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track.
 
 ---
 

@@ -363,6 +363,15 @@ impl Rack {
         }
     }
 
+    /// Switch MONITOR off on every Audio Track.
+    pub fn stop_monitoring(&mut self) {
+        for device in self.devices.iter_mut().filter(|d| d.kind == DeviceKind::AudioTrack) {
+            if let Some(monitor) = device.params.get_mut(2) {
+                *monitor = 0.0;
+            }
+        }
+    }
+
     fn port_name_out(&self, from: OutPort) -> Option<&'static str> {
         Some(devices::outputs(self.device(from.device)?.kind).get(from.port)?.name)
     }
@@ -704,6 +713,9 @@ pub trait DeviceDsp: Send {
     /// Audio Track only: mix a recorded clip into the block about to be
     /// processed.
     fn play_audio(&mut self, _region: &crate::song::AudioRegion, _span: &crate::song::AudioSpan) {}
+    /// Audio Track only: the live input (1 and 2) for the block about to be
+    /// processed, for monitoring.
+    fn monitor(&mut self, _input: &[Vec<f32>; 2], _frames: usize) {}
     fn note_on(&mut self, _note: u8, _velocity: f32) {}
     fn note_off(&mut self, _note: u8) {}
     /// Called when the transport stops - release everything held.
@@ -848,6 +860,13 @@ impl CompiledGraph {
                     }
                 }
             }
+        }
+    }
+
+    /// Hand the live input to every track ahead of `process` (RT-safe).
+    pub fn monitor(&mut self, input: &[Vec<f32>; 2], frames: usize) {
+        for node in &mut self.nodes {
+            node.dsp.monitor(input, frames);
         }
     }
 

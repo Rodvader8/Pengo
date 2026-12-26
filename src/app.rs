@@ -106,6 +106,11 @@ pub struct PengoApp {
     record_dir: PathBuf,
     /// Stands in for the sound card in tests.
     test_input: Option<record::Capture>,
+    /// The input stream held open while a track is monitoring (the stream is
+    /// absent for a test source).
+    monitoring: Option<Option<cpal::Stream>>,
+    test_monitor: Option<record::Capture>,
+    monitor_failed: bool,
 }
 
 impl PengoApp {
@@ -148,6 +153,9 @@ impl PengoApp {
             take_blocked: false,
             record_dir: record::default_dir(),
             test_input: None,
+            monitoring: None,
+            test_monitor: None,
+            monitor_failed: false,
             rec_done: Vec::new(),
             rec_controls: Vec::new(),
             prev_playing: false,
@@ -349,6 +357,8 @@ impl PengoApp {
             Ok(p) => {
                 self.rack = p.rack;
                 self.rack.normalize();
+                // Never open the mic just because a project was saved that way.
+                self.rack.stop_monitoring();
                 self.song = p.song;
                 self.mixer.levels = p.mixer_levels;
                 self.mixer.pans = p.mixer_pans;
@@ -881,6 +891,45 @@ impl PengoApp {
         });
     }
 
+    /// Open the input while any Audio Track has MONITOR on, close it after.
+    fn update_monitoring(&mut self) {
+        let wanted = self.rack.devices.iter().any(|d| {
+            d.kind == DeviceKind::AudioTrack && d.params.get(2).is_some_and(|&m| m >= 0.5)
+        });
+        if !wanted {
+            self.monitor_failed = false;
+        }
+        if wanted == self.monitoring.is_some() || (wanted && self.monitor_failed) {
+            return;
+        }
+        let Some(engine) = self.transport.engine_mut() else { return };
+        if !wanted {
+            engine.send(engine::Command::Monitor(None));
+            self.monitoring = None;
+            return;
+        }
+        match self.test_monitor.take().map(Ok).unwrap_or_else(record::open_input) {
+            Ok(capture) => {
+                let (stream, feed) = capture.into_feed();
+                engine.send(engine::Command::Monitor(Some(Box::new(feed))));
+                self.monitoring = Some(stream);
+            }
+            Err(err) => {
+                self.monitor_failed = true;
+                crate::widgets::error_box("Can't monitor the input", &err);
+            }
+        }
+    }
+
+    pub fn is_monitoring(&self) -> bool {
+        self.monitoring.is_some()
+    }
+
+    /// Monitor `capture` instead of the sound card (tests).
+    pub fn set_monitor_source(&mut self, capture: record::Capture) {
+        self.test_monitor = Some(capture);
+    }
+
     fn finish_take(&mut self, end: Option<f64>) {
         let Some((take, _)) = self.take.take() else { return };
         let device = take.device;
@@ -1135,6 +1184,7 @@ impl eframe::App for PengoApp {
             self.push_song();
         }
         self.record_audio();
+        self.update_monitoring();
         if self.prev_playing && !self.transport.playing {
             self.flush_recording();
             let automated = self.automated.clone();
