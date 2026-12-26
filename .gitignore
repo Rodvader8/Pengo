@@ -24,3 +24,6 @@
 # Internal AI/working docs - local only, not published
 /CLAUDE.md
 /.claude/
+
+# Samples copied from Jazz Lab so Pengo does not depend on it (includes purchased Hi-Q material)
+/samples/
