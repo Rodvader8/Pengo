@@ -1,5 +1,5 @@
 use crate::graph::Rack;
-use crate::song::{Song, Track};
+use crate::song::{BEND_CC, Song, Track};
 use midly::{
     Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind,
 };
@@ -37,14 +37,34 @@ fn track_note_events(track: &Track) -> Vec<(f64, f64, u8, f32)> {
     events
 }
 
-/// Builds one MIDI track chunk (channel 0) from note events, named `name`.
-fn build_track<'a>(name: &'a str, events: &[(f64, f64, u8, f32)]) -> Vec<TrackEvent<'a>> {
+/// Pitch bend (-1..1) or a controller value (0..1) as a MIDI message.
+fn control_message(cc: u8, value: f32) -> MidiMessage {
+    if cc == BEND_CC {
+        let bend = (8192.0 + value.clamp(-1.0, 1.0) * 8192.0).round().min(16383.0) as u16;
+        MidiMessage::PitchBend { bend: midly::PitchBend(bend.into()) }
+    } else {
+        let value = (value.clamp(0.0, 1.0) * 127.0).round() as u8;
+        MidiMessage::Controller { controller: cc.min(127).into(), value: value.into() }
+    }
+}
+
+/// Builds one MIDI track chunk (channel 0) from note events and recorded
+/// bend/controller moves, named `name`.
+fn build_track<'a>(
+    name: &'a str,
+    events: &[(f64, f64, u8, f32)],
+    controls: &[(f64, u8, f32)],
+) -> Vec<TrackEvent<'a>> {
     #[derive(Clone, Copy)]
     enum Kind {
-        On(u8, u8),
         Off(u8),
+        Control(MidiMessage),
+        On(u8, u8),
     }
-    let mut flat: Vec<(i64, Kind)> = Vec::with_capacity(events.len() * 2);
+    let mut flat: Vec<(i64, Kind)> = Vec::with_capacity(events.len() * 2 + controls.len());
+    for &(beat, cc, value) in controls {
+        flat.push(((beat * PPQ as f64).round() as i64, Kind::Control(control_message(cc, value))));
+    }
     for &(on_beat, off_beat, key, velocity) in events {
         let vel7 = ((velocity.clamp(0.0, 1.0) * 127.0).round() as u8).max(1);
         let on_tick = (on_beat * PPQ as f64).round() as i64;
@@ -53,8 +73,16 @@ fn build_track<'a>(name: &'a str, events: &[(f64, f64, u8, f32)]) -> Vec<TrackEv
         flat.push((off_tick.max(on_tick), Kind::Off(key)));
     }
     // Off before On at the same tick, so a note that ends and immediately
-    // restarts on the same key doesn't look like a single held note.
-    flat.sort_by_key(|&(tick, kind)| (tick, matches!(kind, Kind::On(..)) as u8));
+    // restarts on the same key doesn't look like a single held note. Moves go
+    // between them, so a new note starts already bent.
+    flat.sort_by_key(|&(tick, kind)| {
+        let order = match kind {
+            Kind::Off(_) => 0,
+            Kind::Control(_) => 1,
+            Kind::On(..) => 2,
+        };
+        (tick, order)
+    });
 
     let mut track = vec![TrackEvent {
         delta: 0.into(),
@@ -65,6 +93,7 @@ fn build_track<'a>(name: &'a str, events: &[(f64, f64, u8, f32)]) -> Vec<TrackEv
         let delta = (tick - last_tick).max(0) as u32;
         last_tick = tick;
         let message = match kind {
+            Kind::Control(message) => message,
             Kind::On(key, vel) => MidiMessage::NoteOn { key: key.into(), vel: vel.into() },
             Kind::Off(key) => MidiMessage::NoteOff { key: key.into(), vel: 0.into() },
         };
@@ -132,7 +161,7 @@ pub fn export_song(
             .device(track.device)
             .map(|d| d.display_name())
             .unwrap_or("Track");
-        smf.tracks.push(build_track(name, &events));
+        smf.tracks.push(build_track(name, &events, &track.control_events()));
     }
     if smf.tracks.len() == 1 {
         return Err("no notes to export".into());
@@ -159,7 +188,7 @@ pub fn export_track(
         .unwrap_or("Track");
     let mut smf = Smf::new(header());
     smf.tracks.push(tempo_track(tempo_bpm, time_sig));
-    smf.tracks.push(build_track(name, &events));
+    smf.tracks.push(build_track(name, &events, &track.control_events()));
     smf.save(path).map_err(|e| e.to_string())
 }
 
@@ -200,6 +229,30 @@ mod tests {
         // Second note's tail clamps to the clip end (4.0 + 4.0 = 8.0),
         // not 4.0+1.0+3.0=8.0 exactly here, but verifies the clamp path.
         assert_eq!(events[1].1, 8.0);
+    }
+
+    #[test]
+    fn export_writes_recorded_bends_and_controllers() {
+        let mut track = track_with_notes();
+        track.clips[0].controls = vec![
+            crate::song::ControlPoint { start: 0.0, cc: BEND_CC, value: 1.0 },
+            crate::song::ControlPoint { start: 1.0, cc: 1, value: 0.5 },
+        ];
+        let events = track_note_events(&track);
+        let messages: Vec<MidiMessage> = build_track("t", &events, &track.control_events())
+            .iter()
+            .filter_map(|e| match e.kind {
+                TrackEventKind::Midi { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        // The bend comes before the note it starts with, and both are put
+        // back at the end of the clip.
+        assert_eq!(messages[0], control_message(BEND_CC, 1.0));
+        assert!(matches!(messages[1], MidiMessage::NoteOn { .. }));
+        assert!(messages.contains(&control_message(1, 0.5)));
+        assert!(messages.contains(&control_message(BEND_CC, 0.0)));
+        assert!(messages.contains(&control_message(1, 0.0)));
     }
 
     #[test]

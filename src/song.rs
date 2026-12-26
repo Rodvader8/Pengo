@@ -99,6 +99,34 @@ pub struct Track {
     pub midi_channel: Option<u8>,
 }
 
+impl Track {
+    /// (beat, cc, value) for this track's recorded moves, in song time. A
+    /// clip hands each control it moved back to rest at its end.
+    pub fn control_events(&self) -> Vec<(f64, u8, f32)> {
+        let mut events = Vec::new();
+        // In time order, so a clip's closing reset sorts ahead of the next
+        // clip's opening move on the same beat.
+        let mut clips: Vec<_> = self.clips.iter().collect();
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        for clip in clips {
+            let mut points: Vec<_> = clip.controls.iter().filter(|p| p.start < clip.length).collect();
+            points.sort_by(|a, b| a.start.total_cmp(&b.start));
+            let mut last = std::collections::BTreeMap::new();
+            for p in points {
+                events.push((clip.start + p.start, p.cc, p.value));
+                last.insert(p.cc, p.value);
+            }
+            for (cc, value) in last {
+                if value != 0.0 {
+                    events.push((clip.start + clip.length, cc, 0.0));
+                }
+            }
+        }
+        events.sort_by(|a, b| a.0.total_cmp(&b.0));
+        events
+    }
+}
+
 pub fn default_snap() -> f64 {
     0.25 // 1/16
 }
@@ -293,25 +321,10 @@ impl Song {
         let mut resets = Vec::new();
         for track in &self.tracks {
             let device = track.device;
-            // In time order, so a clip's closing reset sorts ahead of the
-            // next clip's opening move on the same beat.
-            let mut clips: Vec<_> = track.clips.iter().collect();
-            clips.sort_by(|a, b| a.start.total_cmp(&b.start));
-            for clip in clips {
-                let mut points: Vec<_> = clip.controls.iter().filter(|p| p.start < clip.length).collect();
-                points.sort_by(|a, b| a.start.total_cmp(&b.start));
-                let mut last = std::collections::BTreeMap::new();
-                for p in points {
-                    controls.push(ControlEvent { beat: clip.start + p.start, device, cc: p.cc, value: p.value });
-                    last.insert(p.cc, p.value);
-                }
-                for (cc, value) in last {
-                    if value != 0.0 {
-                        controls.push(ControlEvent { beat: clip.start + clip.length, device, cc, value: 0.0 });
-                    }
-                    if !resets.contains(&(device, cc)) {
-                        resets.push((device, cc));
-                    }
+            for (beat, cc, value) in track.control_events() {
+                controls.push(ControlEvent { beat, device, cc, value });
+                if !resets.contains(&(device, cc)) {
+                    resets.push((device, cc));
                 }
             }
         }

@@ -78,7 +78,7 @@ Performance controls from the keyboard also work live:
 - **Mod wheel (CC1)** - adds vibrato on the Poly Synth (up to ±50 cents, at the LFO's RATE) on top of whatever the panel's LFO>PIT knob is doing; forwarded raw to VST3 plugins
 - **Sustain pedal (CC64)** - held for every instrument uniformly: releases are deferred until the pedal lifts, and re-striking a held key restarts it, like a real piano. Recorded takes capture the pedal-extended note lengths (matching how MIDI *import* bakes CC64)
 
-**Recording bend and wheel moves**: with record armed, pitch bend, the mod wheel and other controllers are saved in the clip alongside the notes, and play back (and export to WAV) with them. A clip returns the bend and controllers it moved to zero when it ends, and Stop does the same. The moves aren't drawn in the sequencer yet, so they can't be edited one by one - delete the clip to remove them - and MIDI export leaves them out.
+**Recording bend and wheel moves**: with record armed, pitch bend, the mod wheel and other controllers are saved in the clip alongside the notes, and play back (and export to WAV) with them. A clip returns the bend and controllers it moved to zero when it ends, and Stop does the same. MIDI export writes them too.
 - **Any other CC** - forwarded to VST3 plugins as-is (so plugin-side MIDI-learn works); native devices ignore them
 
 Live bend/mod-wheel positions are performance state, not saved settings - they aren't recorded or stored in projects (they can't be written into automation lanes).
@@ -679,7 +679,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-Audio recording has no input monitoring, punch-in, loop takes or latency compensation, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Players can't be chained into one another · recorded pitch bend and controller moves can't be edited or exported to MIDI.
+Audio recording has no input monitoring, punch-in, loop takes or latency compensation, and audio clips can only be trimmed from the end · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Players can't be chained into one another · recorded pitch bend and controller moves can't be edited.
 
 ---
 
