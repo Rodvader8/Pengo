@@ -38,7 +38,7 @@ use std::sync::Arc;
 const VOICES: usize = 8;
 pub const MAX_SLICES: usize = 32;
 const MANUAL_MODE: usize = 8;
-const MANUAL_SLOTS: usize = 9;
+pub(super) const SLICE_BLOCK: usize = 1 + MAX_SLICES;
 
 // Rear panel: SEQ CV + SEQ GATE (see synth.rs's header comment). Notes
 // select slices here rather than pitch, same as always - cv_to_note's
@@ -72,9 +72,9 @@ pub fn front_ui(
             samples_changed |= sample_slot_button(ui, &mut samples[0], cache, 140.0);
             // Waveform + slice markers. Auto mode: recomputed live from SENS
             // every frame, read-only. Manual mode: markers come from the
-            // persisted MANUAL_SLOTS params and are click/drag/right-click
+            // persisted manual params and are click/drag/right-click
             // editable directly on the waveform.
-            let manual_mode = params[MANUAL_MODE] >= 0.5;
+            let params_sens = params[1];
             let (rect, waveform_resp) =
                 ui.allocate_exact_size(egui::vec2(140.0, 44.0), egui::Sense::click());
             let painter = ui.painter();
@@ -97,68 +97,10 @@ pub fn front_ui(
                     );
                 }
 
-                if manual_mode {
-                    let mut hit_marker = false;
-                    for slot in 0..MAX_SLICES {
-                        let frac = params[MANUAL_SLOTS + slot];
-                        if frac < 0.0 {
-                            continue;
-                        }
-                        slice_count += 1;
-                        marks.push(frac);
-                        let x = rect.left() + frac * rect.width();
-                        let marker_rect = egui::Rect::from_center_size(
-                            egui::pos2(x, rect.center().y),
-                            egui::vec2(8.0, rect.height()),
-                        );
-                        let id = ui.id().with(("rex_slice", slot));
-                        let resp = ui.interact(marker_rect, id, egui::Sense::click_and_drag());
-                        if resp.hovered() || resp.dragged() {
-                            hit_marker = true;
-                        }
-                        let delta = resp.drag_delta().x;
-                        if delta != 0.0 {
-                            let new_frac = (frac + delta / rect.width()).clamp(0.0, 1.0);
-                            params[MANUAL_SLOTS + slot] = new_frac;
-                            changes.push((MANUAL_SLOTS + slot, new_frac));
-                            samples_changed = true;
-                        }
-                        if resp.secondary_clicked() {
-                            params[MANUAL_SLOTS + slot] = -1.0;
-                            changes.push((MANUAL_SLOTS + slot, -1.0));
-                            samples_changed = true;
-                            slice_count -= 1;
-                        }
-                        let color = if resp.dragged() { crate::theme::TEXT } else { crate::theme::ACCENT };
-                        painter.line_segment(
-                            [egui::pos2(x, rect.top() + 1.0), egui::pos2(x, rect.bottom() - 1.0)],
-                            egui::Stroke::new(if resp.hovered() { 2.0 } else { 1.0 }, color),
-                        );
-                    }
-                    // A plain click on empty waveform (not on a marker) adds
-                    // a new one, in the first free slot.
-                    if waveform_resp.clicked()
-                        && !hit_marker
-                        && let Some(pos) = waveform_resp.interact_pointer_pos()
-                        && let Some(slot) = (0..MAX_SLICES).find(|&s| params[MANUAL_SLOTS + s] < 0.0)
-                    {
-                        let frac = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                        params[MANUAL_SLOTS + slot] = frac;
-                        changes.push((MANUAL_SLOTS + slot, frac));
-                        samples_changed = true;
-                    }
-                } else {
-                    let markers = detect_slices(&data, params[1]);
-                    slice_count = markers.len();
-                    for &m in &markers {
-                        marks.push(m as f32 / ch.len().max(1) as f32);
-                        let x = rect.left() + (m as f32 / ch.len().max(1) as f32) * rect.width();
-                        painter.line_segment(
-                            [egui::pos2(x, rect.top() + 1.0), egui::pos2(x, rect.bottom() - 1.0)],
-                            egui::Stroke::new(1.0, crate::theme::ACCENT),
-                        );
-                    }
-                }
+                let block = &mut params[MANUAL_MODE..MANUAL_MODE + SLICE_BLOCK];
+                samples_changed |=
+                    slice_editor(ui, rect, &waveform_resp, &data, params_sens, block, MANUAL_MODE, &mut marks, changes);
+                slice_count = marks.len();
             } else {
                 painter.text(
                     rect.center(),
@@ -173,33 +115,9 @@ pub fn front_ui(
                     .size(8.0)
                     .color(crate::theme::TEXT_DIM),
             );
-            ui.horizontal(|ui| {
-                let mut manual = manual_mode;
-                if widgets::toggle_button(ui, &mut manual, "MANUAL")
-                    .on_hover_text("Click waveform to add a slice, drag to move, right-click to remove")
-                    .changed()
-                {
-                    params[MANUAL_MODE] = if manual { 1.0 } else { 0.0 };
-                    changes.push((MANUAL_MODE, params[MANUAL_MODE]));
-                    samples_changed = true;
-                    let all_empty = params[MANUAL_SLOTS..MANUAL_SLOTS + MAX_SLICES]
-                        .iter()
-                        .all(|&f| f < 0.0);
-                    if manual && all_empty {
-                        seed_manual_slices(params, samples, cache, changes);
-                    }
-                }
-                if ui
-                    .small_button("DETECT")
-                    .on_hover_text("Re-run auto-detection at the current SENS, replacing manual edits")
-                    .clicked()
-                {
-                    params[MANUAL_MODE] = 1.0;
-                    changes.push((MANUAL_MODE, 1.0));
-                    samples_changed = true;
-                    seed_manual_slices(params, samples, cache, changes);
-                }
-            });
+            let data = samples[0].as_ref().and_then(|p| cache.get_or_load(p));
+            let block = &mut params[MANUAL_MODE..MANUAL_MODE + SLICE_BLOCK];
+            samples_changed |= slice_buttons(ui, data.as_deref(), params_sens, block, MANUAL_MODE, changes);
         });
         ui.add_space(10.0);
 
@@ -284,27 +202,136 @@ fn screen(path: Option<&Path>, marks: &[f32], cache: &mut SampleCache, live: &Me
     widgets::screen_text(&painter, area.left_top(), egui::Align2::LEFT_TOP, &text);
 }
 
-/// Fills every manual slot from a fresh auto-detect pass at the current
-/// SENS, replacing whatever was there before. Shared by the MANUAL toggle's
-/// first-time seed and the explicit DETECT button.
+// Manual slicing is shared with the Octo Slicer. Each loop owns a block of
+// SLICE_BLOCK params: the manual-mode flag, then MAX_SLICES positions (laid
+// out as described at the top of this file). `base` is the block's first
+// param index, for reporting changes.
+
+/// Draws the slice markers over a waveform already painted in `rect`, and in
+/// manual mode handles click (add), drag (move) and right-click (remove).
+/// Fills `marks` with the positions, 0..1. Returns true if they were edited.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn slice_editor(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    waveform: &egui::Response,
+    data: &SampleData,
+    sensitivity: f32,
+    block: &mut [f32],
+    base: usize,
+    marks: &mut Vec<f32>,
+    changes: &mut Vec<(usize, f32)>,
+) -> bool {
+    let painter = ui.painter().clone();
+    let line = |x: f32, width: f32, color: egui::Color32| {
+        painter.line_segment(
+            [egui::pos2(x, rect.top() + 1.0), egui::pos2(x, rect.bottom() - 1.0)],
+            egui::Stroke::new(width, color),
+        );
+    };
+    if block[0] < 0.5 {
+        for frame in detect_slices(data, sensitivity) {
+            let frac = frame as f32 / data.frames().max(1) as f32;
+            marks.push(frac);
+            line(rect.left() + frac * rect.width(), 1.0, crate::theme::ACCENT);
+        }
+        return false;
+    }
+    let mut edited = false;
+    let mut set = |block: &mut [f32], i: usize, value: f32| {
+        block[i] = value;
+        changes.push((base + i, value));
+        edited = true;
+    };
+    let mut hit_marker = false;
+    #[allow(clippy::needless_range_loop)] // `set` writes to `block` by index
+    for i in 1..=MAX_SLICES {
+        let frac = block[i];
+        if frac < 0.0 {
+            continue;
+        }
+        let x = rect.left() + frac * rect.width();
+        let marker = egui::Rect::from_center_size(egui::pos2(x, rect.center().y), egui::vec2(8.0, rect.height()));
+        let resp = ui.interact(marker, ui.id().with(("slice", base, i)), egui::Sense::click_and_drag());
+        hit_marker |= resp.hovered() || resp.dragged();
+        if resp.secondary_clicked() {
+            set(block, i, -1.0);
+            continue;
+        }
+        let delta = resp.drag_delta().x;
+        if delta != 0.0 {
+            set(block, i, (frac + delta / rect.width()).clamp(0.0, 1.0));
+        }
+        marks.push(block[i]);
+        let color = if resp.dragged() { crate::theme::TEXT } else { crate::theme::ACCENT };
+        line(rect.left() + block[i] * rect.width(), if resp.hovered() { 2.0 } else { 1.0 }, color);
+    }
+    // A plain click on empty waveform adds a marker in the first free slot.
+    if waveform.clicked()
+        && !hit_marker
+        && let Some(pos) = waveform.interact_pointer_pos()
+        && let Some(i) = (1..=MAX_SLICES).find(|&i| block[i] < 0.0)
+    {
+        set(block, i, ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
+    }
+    edited
+}
+
+/// The MANUAL toggle and DETECT button. Returns true if the slices changed.
+pub(super) fn slice_buttons(
+    ui: &mut Ui,
+    data: Option<&SampleData>,
+    sensitivity: f32,
+    block: &mut [f32],
+    base: usize,
+    changes: &mut Vec<(usize, f32)>,
+) -> bool {
+    let mut edited = false;
+    ui.horizontal(|ui| {
+        let mut manual = block[0] >= 0.5;
+        if widgets::toggle_button(ui, &mut manual, "MANUAL")
+            .on_hover_text("Click waveform to add a slice, drag to move, right-click to remove")
+            .changed()
+        {
+            block[0] = if manual { 1.0 } else { 0.0 };
+            changes.push((base, block[0]));
+            edited = true;
+            if manual && block[1..].iter().all(|&f| f < 0.0) {
+                seed_manual_slices(data, sensitivity, block, base, changes);
+            }
+        }
+        if ui
+            .small_button("DETECT")
+            .on_hover_text("Re-run auto-detection at the current SENS, replacing manual edits")
+            .clicked()
+        {
+            block[0] = 1.0;
+            changes.push((base, 1.0));
+            edited = true;
+            seed_manual_slices(data, sensitivity, block, base, changes);
+        }
+    });
+    edited
+}
+
+/// Fills every manual slot from a fresh auto-detect pass, replacing whatever
+/// was there before.
 fn seed_manual_slices(
-    params: &mut [f32],
-    samples: &[Option<PathBuf>],
-    cache: &mut SampleCache,
+    data: Option<&SampleData>,
+    sensitivity: f32,
+    block: &mut [f32],
+    base: usize,
     changes: &mut Vec<(usize, f32)>,
 ) {
-    let Some(data) = samples[0].as_ref().and_then(|p| cache.get_or_load(p)) else {
+    let Some(data) = data else {
         return;
     };
-    let detected = detect_slices(&data, params[1]);
+    let detected = detect_slices(data, sensitivity);
     let total = data.frames().max(1);
-    for slot in 0..MAX_SLICES {
-        let frac = detected
-            .get(slot)
-            .map(|&frame| frame as f32 / total as f32)
-            .unwrap_or(-1.0);
-        params[MANUAL_SLOTS + slot] = frac;
-        changes.push((MANUAL_SLOTS + slot, frac));
+    for i in 1..=MAX_SLICES {
+        let frac = detected.get(i - 1).map_or(-1.0, |&frame| frame as f32 / total as f32);
+        block[i] = frac;
+        changes.push((base + i, frac));
     }
 }
 
@@ -364,7 +391,7 @@ impl Dsp {
         p.copy_from_slice(&params[..8]);
         let slices = sample
             .as_deref()
-            .map(|s| effective_slices(s, params))
+            .map(|s| effective_slices(s, p[1], params.get(MANUAL_MODE..).unwrap_or(&[])))
             .unwrap_or_else(|| vec![0]);
         Self {
             sample,
@@ -571,34 +598,25 @@ impl DeviceDsp for Dsp {
 const ANALYSIS_FRAME_MS: f64 = 10.0;
 const DEBOUNCE_MS: f64 = 60.0;
 
-/// Reads the manual slice slots out of `params` (fractions 0.0..1.0, -1.0 =
-/// unused), converts to frame offsets, sorted + deduped. Empty if none are
-/// set. Defensive against a shorter-than-expected `params` slice (padded to
-/// full length by `Rack::normalize`/`apply_patch` in normal operation, but
-/// direct `Dsp::new` callers - e.g. tests - might not always do that).
-fn manual_slice_frames(params: &[f32], total_frames: usize) -> Vec<usize> {
-    let mut frames: Vec<usize> = (0..MAX_SLICES)
-        .filter_map(|slot| params.get(MANUAL_SLOTS + slot).copied())
-        .filter(|&f| f >= 0.0)
-        .map(|f| ((f * total_frames as f32) as usize).min(total_frames.saturating_sub(1)))
-        .collect();
-    frames.sort_unstable();
-    frames.dedup();
-    frames
-}
-
-/// The slice list a device should actually play: the manual list when
-/// manual mode is on and non-empty, otherwise live auto-detection (the
-/// original, only behaviour before manual editing existed).
-fn effective_slices(sample: &SampleData, params: &[f32]) -> Vec<usize> {
-    let manual_mode = params.get(MANUAL_MODE).is_some_and(|&v| v >= 0.5);
-    if manual_mode {
-        let manual = manual_slice_frames(params, sample.frames());
+/// The slice list a device should play from its manual block: the manual
+/// markers when manual mode is on and there are any, sorted and deduped,
+/// otherwise live auto-detection. `block` may be short or empty (an older
+/// project), which reads as manual mode off.
+pub(super) fn effective_slices(sample: &SampleData, sensitivity: f32, block: &[f32]) -> Vec<usize> {
+    if block.first().is_some_and(|&v| v >= 0.5) {
+        let last = sample.frames().saturating_sub(1);
+        let mut manual: Vec<usize> = block[1..]
+            .iter()
+            .filter(|&&f| f >= 0.0)
+            .map(|&f| ((f * sample.frames() as f32) as usize).min(last))
+            .collect();
+        manual.sort_unstable();
+        manual.dedup();
         if !manual.is_empty() {
             return manual;
         }
     }
-    detect_slices(sample, params.get(1).copied().unwrap_or(0.5))
+    detect_slices(sample, sensitivity)
 }
 
 /// Sample-frame offsets where slices start. Always starts with 0; capped at
@@ -953,12 +971,18 @@ mod detect_tests {
         assert!(markers.len() <= MAX_SLICES);
     }
 
+    const MANUAL_SLOTS: usize = MANUAL_MODE + 1;
+
+    fn effective(sample: &SampleData, params: &[f32]) -> Vec<usize> {
+        effective_slices(sample, params[1], params.get(MANUAL_MODE..).unwrap_or(&[]))
+    }
+
     #[test]
     fn manual_mode_off_ignores_stored_manual_slots() {
         let sample = silence_with_bursts(40_000, &[0, 20_000]);
         let mut params = default_params();
         params[MANUAL_SLOTS] = 0.5; // a manual slot set, but mode is off
-        let effective = effective_slices(&sample, &params);
+        let effective = effective(&sample, &params);
         let auto = detect_slices(&sample, params[1]);
         assert_eq!(effective, auto, "manual slots must be ignored while manual mode is off");
     }
@@ -971,7 +995,7 @@ mod detect_tests {
         params[MANUAL_SLOTS] = 0.5; // out of order and...
         params[MANUAL_SLOTS + 1] = 0.1;
         params[MANUAL_SLOTS + 2] = 0.5; // ...a duplicate
-        let effective = effective_slices(&sample, &params);
+        let effective = effective(&sample, &params);
         assert_eq!(effective, vec![10_000, 50_000], "expected sorted, deduped frame offsets");
     }
 
@@ -980,7 +1004,7 @@ mod detect_tests {
         let sample = silence_with_bursts(40_000, &[0, 20_000]);
         let mut params = default_params();
         params[MANUAL_MODE] = 1.0; // on, but every slot is still -1.0
-        let effective = effective_slices(&sample, &params);
+        let effective = effective(&sample, &params);
         let auto = detect_slices(&sample, params[1]);
         assert_eq!(effective, auto);
     }
@@ -993,7 +1017,7 @@ mod detect_tests {
         // assume that already happened.
         let sample = silence_with_bursts(40_000, &[0, 20_000]);
         let old_params = vec![48.0, 0.5, 0.0, 16000.0, 0.1, 0.8, 16.0, 1.0];
-        let effective = effective_slices(&sample, &old_params);
+        let effective = effective(&sample, &old_params);
         let auto = detect_slices(&sample, old_params[1]);
         assert_eq!(effective, auto);
     }

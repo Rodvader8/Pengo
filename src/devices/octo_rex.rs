@@ -1,4 +1,4 @@
-use super::rex::{self, Wsola};
+use super::rex::{self, SLICE_BLOCK, Wsola};
 use super::{PortKind, PortSpec, Smoothed, Svf, cv_to_note, sample_slot_button};
 use crate::graph::{DeviceDsp, METERS, Meters, ProcessCtx, peak};
 use crate::sample::{SampleCache, SampleData};
@@ -24,6 +24,8 @@ use std::sync::Arc;
 //   18     pitch semitones -24..24  19  cutoff Hz
 //   20     resonance 0..1           21  master level 0..1
 //   22     loop length beats 1..64  23  tempo sync (0/1)
+//   24..   one manual-slicing block per loop (see rex.rs): flag + positions.
+//          Appended later, so older projects are padded with "off".
 //
 // Sample slots: 0..7 = one loop each, no round-robin alternates (a loop
 // slot is a whole performance, not an alternate take of one hit).
@@ -49,12 +51,21 @@ const P_LEN: usize = CTRL_BASE + 6;
 const P_SYNC: usize = CTRL_BASE + 7;
 const TOTAL_PARAMS: usize = CTRL_BASE + 8;
 
+/// First param of a loop's manual-slicing block.
+const fn slice_base(i: usize) -> usize {
+    TOTAL_PARAMS + i * SLICE_BLOCK
+}
+
 pub fn default_params() -> Vec<f32> {
-    let mut p = Vec::with_capacity(TOTAL_PARAMS);
+    let mut p = Vec::with_capacity(slice_base(LOOPS));
     for _ in 0..LOOPS {
         p.extend([0.5, 1.0]); // sensitivity, level trim
     }
     p.extend([0.0, 48.0, 0.0, 16000.0, 0.1, 0.8, 16.0, 1.0]);
+    for _ in 0..LOOPS {
+        p.push(0.0);
+        p.extend(std::iter::repeat_n(-1.0, rex::MAX_SLICES));
+    }
     p
 }
 
@@ -76,9 +87,9 @@ pub fn front_ui(
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 // Waveform + slice markers for the ACTIVE loop only - same
-                // live-recompute-on-SENS-drag behaviour as Dr. Rex.
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(140.0, 44.0), egui::Sense::hover());
+                // auto and manual slicing as Dr. Rex.
+                let (rect, waveform_resp) =
+                    ui.allocate_exact_size(egui::vec2(140.0, 44.0), egui::Sense::click());
                 let painter = ui.painter();
                 painter.rect_filled(rect, 2.0, crate::theme::LCD_BG);
                 let mut slice_count = 0;
@@ -97,16 +108,12 @@ pub fn front_ui(
                             egui::Stroke::new(1.0, crate::theme::LCD_TEXT),
                         );
                     }
-                    let markers = rex::detect_slices(&data, params[active * 2]);
-                    slice_count = markers.len();
-                    marks.extend(markers.iter().map(|&m| m as f32 / ch.len().max(1) as f32));
-                    for &m in &markers {
-                        let x = rect.left() + (m as f32 / ch.len().max(1) as f32) * rect.width();
-                        painter.line_segment(
-                            [egui::pos2(x, rect.top() + 1.0), egui::pos2(x, rect.bottom() - 1.0)],
-                            egui::Stroke::new(1.0, crate::theme::ACCENT),
-                        );
-                    }
+                    let (base, sens) = (slice_base(active), params[active * 2]);
+                    let block = &mut params[base..base + SLICE_BLOCK];
+                    samples_changed |= rex::slice_editor(
+                        ui, rect, &waveform_resp, &data, sens, block, base, &mut marks, changes,
+                    );
+                    slice_count = marks.len();
                 } else {
                     painter.text(
                         rect.center(),
@@ -125,6 +132,10 @@ pub fn front_ui(
                     .size(8.0)
                     .color(crate::theme::TEXT_DIM),
                 );
+                let data = samples[active].as_ref().and_then(|p| cache.get_or_load(p));
+                let (base, sens) = (slice_base(active), params[active * 2]);
+                let block = &mut params[base..base + SLICE_BLOCK];
+                samples_changed |= rex::slice_buttons(ui, data.as_deref(), sens, block, base, changes);
             });
             ui.add_space(10.0);
 
@@ -314,10 +325,16 @@ struct LoopSlot {
 }
 
 impl LoopSlot {
-    fn new(sample: Option<Arc<SampleData>>, sensitivity: f32, level: f32, sample_rate: f64) -> Self {
+    fn new(
+        sample: Option<Arc<SampleData>>,
+        sensitivity: f32,
+        level: f32,
+        manual: &[f32],
+        sample_rate: f64,
+    ) -> Self {
         let slices = sample
             .as_deref()
-            .map(|s| rex::detect_slices(s, sensitivity))
+            .map(|s| rex::effective_slices(s, sensitivity, manual))
             .unwrap_or_else(|| vec![0]);
         Self {
             sample,
@@ -350,7 +367,8 @@ impl Dsp {
         p[..params.len().min(TOTAL_PARAMS)].copy_from_slice(&params[..params.len().min(TOTAL_PARAMS)]);
         let mut samples = samples.into_iter();
         let loops = std::array::from_fn(|i| {
-            LoopSlot::new(samples.next().flatten(), p[i * 2], p[i * 2 + 1], sample_rate)
+            let manual = params.get(slice_base(i)..slice_base(i) + SLICE_BLOCK).unwrap_or(&[]);
+            LoopSlot::new(samples.next().flatten(), p[i * 2], p[i * 2 + 1], manual, sample_rate)
         });
         Self {
             loops,
@@ -595,6 +613,26 @@ mod tests {
     }
 
     #[test]
+    fn manual_slices_belong_to_their_own_loop() {
+        let samples = std::array::from_fn(|i| if i < 2 { tone(0.5, 1000) } else { None });
+        let mut params = default_params();
+        let base = slice_base(1);
+        params[base] = 1.0;
+        params[base + 1] = 0.5;
+        params[base + 2] = 0.25;
+        let dsp = Dsp::new(&params, samples, 44100.0);
+        assert_eq!(dsp.loops[1].slices, vec![250, 500]);
+        assert_eq!(dsp.loops[0].slices, dsp_with(tone(0.5, 1000), None).loops[0].slices);
+    }
+
+    #[test]
+    fn a_project_saved_before_manual_slicing_still_loads() {
+        let samples = std::array::from_fn(|i| if i == 0 { tone(0.5, 1000) } else { None });
+        let dsp = Dsp::new(&default_params()[..TOTAL_PARAMS], samples, 44100.0);
+        assert_eq!(dsp.loops[0].slices, dsp_with(tone(0.5, 1000), None).loops[0].slices);
+    }
+
+    #[test]
     fn note_on_root_plays_a_slice_of_the_active_loop_only() {
         let mut dsp = dsp_with(tone(0.5, 4096), tone(0.5, 4096));
         // Loop 0 is active by default; root = 48.
@@ -692,5 +730,83 @@ mod tests {
         dsp.process(&inputs, &mut outputs, frames, &ctx(44100.0, 120.0));
         assert_eq!(cv_to_note(-0.2), 48);
         assert!(dsp.voices.iter().any(|v| v.active && v.loop_idx == 0), "SEQ GATE rising edge should have triggered a slice on loop 0");
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    struct Panel {
+        params: Vec<f32>,
+        samples: [Option<PathBuf>; LOOPS],
+        cache: SampleCache,
+        recompiles: usize,
+    }
+
+    fn click(h: &mut Harness<'_, Panel>, pos: egui::Pos2, button: egui::PointerButton) {
+        h.hover_at(pos);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+        }
+        h.run_steps(2);
+    }
+
+    /// Set `PENGO_SHOTS=<dir>` to also save the panel as a PNG.
+    #[test]
+    fn slices_are_added_and_removed_on_the_waveform() {
+        let wav = std::env::temp_dir().join(format!("pengo-octo-{}.wav", std::process::id()));
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+        for i in 0..44100i32 {
+            writer.write_sample(if i % 11025 < 2000 { 20000i16 } else { 0 }).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let mut samples: [Option<PathBuf>; LOOPS] = Default::default();
+        samples[0] = Some(wav.clone());
+        let panel = Panel { params: default_params(), samples, cache: Default::default(), recompiles: 0 };
+        let mut h = Harness::builder().with_size(egui::vec2(1000.0, 340.0)).wgpu().build_ui_state(
+            |ui, p: &mut Panel| {
+                crate::theme::apply(ui.ctx());
+                let mut changes = Vec::new();
+                let live: Meters = Default::default();
+                if front_ui(&mut p.params, &mut p.samples, &mut p.cache, &live, ui, &mut changes) {
+                    p.recompiles += 1;
+                }
+            },
+            panel,
+        );
+        h.run_steps(3);
+
+        let manual = |h: &Harness<'_, Panel>| {
+            let base = slice_base(0);
+            h.state().params[base + 1..base + SLICE_BLOCK].iter().filter(|&&f| f >= 0.0).count()
+        };
+        // MANUAL starts from the detected slices.
+        h.get_by_label("MANUAL").click();
+        h.run_steps(3);
+        let detected = manual(&h);
+        assert!(detected > 1, "seeded {detected} slices");
+
+        // The waveform is the 140x44 box just above the slice count label.
+        let label = h.get_by_label_contains("slices - keys").rect();
+        let pos = egui::pos2(label.left() + 100.0, label.top() - 25.0);
+        click(&mut h, pos, egui::PointerButton::Primary);
+        assert_eq!(manual(&h), detected + 1, "a click adds a slice");
+        if let Ok(dir) = std::env::var("PENGO_SHOTS") {
+            h.render().unwrap().save(std::path::Path::new(&dir).join("octo_slicing.png")).unwrap();
+        }
+        click(&mut h, pos, egui::PointerButton::Secondary);
+        assert_eq!(manual(&h), detected, "a right-click removes it");
+        assert!(h.state().recompiles >= 3, "edits reach the engine");
+        let _ = std::fs::remove_file(wav);
     }
 }

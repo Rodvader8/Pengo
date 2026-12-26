@@ -235,6 +235,7 @@ Best for: drum breaks, groove loops, vocal chops - anything you want to either p
 
 - Eight numbered rows, one per loop: a **SEL** button (fills solid when that loop is active), **LOAD...**, its own **SENS** (recomputes that loop's slices, same recompile-on-drag behaviour as Loop Slicer), and a **LVL** trim
 - The waveform display and slice markers at the top always show whichever loop is currently **ACTIVE** - click a different row's SEL to switch what you're looking at and playing
+- **MANUAL** and **DETECT** under that waveform edit the active loop's slices by hand, exactly as in Loop Slicer (click to add, drag to move, right-click to remove). Each loop keeps its own
 - **ROOT, PITCH, FILT, LOOP (LEN/SYNC), LEVEL** are global controls that apply to whichever loop is active, identical to Loop Slicer
 - **Switching ACTIVE never cuts anything off.** A slice or a SYNC'd whole-loop that's already sounding keeps playing/stretching to completion on its own loop, even after you switch to a different loop and start triggering that one. This is what makes it practical to leave one loop ringing (e.g. a stretched ambient bed) while you finger-drum slices from another
 
@@ -605,7 +606,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 ### Current limitations (honest list)
 
-No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Octo Slicer has no manual slice editing yet (Loop Slicer does) · Players can't be chained into one another · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored (no automation lanes yet).
+No audio recording (instruments only) · VST3 plugin GUIs open in floating windows (knob moves there bypass undo, and undo doesn't roll back plugin-internal state - only panel params) · no per-note audition of drum Z-row octave · stems are per mixer channel, not per track · Players can't be chained into one another · MIDI input has no per-channel routing (every port/channel targets whichever device holds Master Keyboard Input); pitch bend, mod wheel and sustain pedal work live but aren't recorded or stored (no automation lanes yet).
 
 ---
 
