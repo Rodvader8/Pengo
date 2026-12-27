@@ -39,7 +39,7 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 - **Patches and drumsets** - save any device's settings as a `.orpt` patch; drum devices also save sounds-only `.orkit` drumsets that swap kits without touching the pattern
 - **Preset browser** - every device kind has its own `presets/<device>/` folder with a searchable, category-grouped in-app browser, ready to use even before you've populated it
 - **VST3 hosting** - run third-party VST3 instruments as rack devices, playable from the piano roll; open each plugin's own GUI in a floating window (knob moves there sync back for saving) or use the auto-generated parameter panel; the plugin's full internal state (loaded preset and all) persists in projects and patches
-- **Console mixer** - 8 channel strips with faders, pan, insert effects, a post-fader send, one-click insert effects, mute/solo and live LED metering, plus a master section with the effect return
+- **Console mixer** - 8 channel strips with faders, pan, a post-fader send, one-click insert effects, mute/solo and live LED metering, plus a master section with the effect return
 - **Any time signature** - 3/4, 5/4, 6/8, 7/8... the metronome, bar grid and clip snapping all follow
 - **Undo/redo** (Ctrl+Z / Ctrl+Shift+Z) for every rack, sequencer and mixer edit
 - **Hardware MIDI input** - auto-connects to your MIDI keyboard: real velocity, pitch bend (±2 semitones), mod-wheel vibrato, and sustain pedal all work live and record into clips; other CCs forward to VST3 plugins. Switch ports from the rack toolbar; each track can listen to its own MIDI channel
@@ -53,10 +53,10 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 
 - Linux (developed on ZorinOS 18 / Ubuntu-family; PipeWire or PulseAudio via ALSA)
 - [Rust](https://rustup.rs/) (stable toolchain)
-- ALSA development headers:
+- A C linker, `pkg-config`, and the ALSA and XCB development files:
 
 ```bash
-sudo apt install libasound2-dev
+sudo apt install build-essential pkg-config libasound2-dev libxcb1-dev
 ```
 
 ### Build
@@ -140,7 +140,7 @@ Press **Tab** (or the FRONT/REAR button) to flip the rack. Every device shows it
 | **Drum Sampler** | 8 one-shot sample channels from your own library, each with 2 round-robin alternates (consecutive hits cycle through loaded takes, NN-XT style). Per channel: level, pitch (±12 st), decay, choke group (open/closed hats cut each other). 32-step pattern sequencer with 1/16 or 1/32 resolution and adjustable pattern length (1-32 steps) for odd meters |
 | **Loop Slicer** | Loop slicer: load one loop, it's auto-chopped into slices by onset detection (SENS controls how many). Slices map upward from ROOT, one per key - a key selects *which slice* plays, not its pitch (PITCH transposes the whole loop). The key one semitone below ROOT retriggers the whole loop; with SYNC on it's time-stretched to LEN beats at the song tempo with pitch preserved (WSOLA), off it plays back at its natural length. Filter + level, waveform display with slice markers. **MANUAL** mode lets you edit slices by hand - click the waveform to add a marker, drag to move it, right-click to remove it; **DETECT** re-seeds from auto-detection at the current SENS |
 | **Octo Slicer** | 8 independent loops in one device - load a different loop per slot, then pick which one is **ACTIVE** for new triggers (a per-loop numbered button). Slicing, ROOT/PITCH, filter, and the ROOT-1 whole-loop SYNC trigger all work exactly like Loop Slicer, per loop. Switching ACTIVE only affects *new* triggers - a slice or whole-loop that's already playing keeps going even if you switch to another loop or its own loop rings out independently, so you can leave a loop stretching while you play slices from a different one. Each loop also has its own SENS, a LVL trim and its own **MANUAL** slice edits |
-| **Plugin Host (VST3)** | Loads a VST3 instrument from `~/.vst3` or `/usr/lib/vst3`. Generic knob panel generated from the plugin's parameters; notes, velocity, tempo and transport state are forwarded. Plugin choice and knob settings persist in projects |
+| **Plugin Host (VST3)** | Loads a VST3 instrument from `~/.vst3`, `/usr/lib/vst3` or `/usr/local/lib/vst3`. Generic knob panel generated from the plugin's parameters; notes, velocity, tempo and transport state are forwarded. Plugin choice and knob settings persist in projects |
 | **Drum Machine** | 4 synthesized channels (kick/snare/hat/clap - no samples needed) with a 16-step sequencer |
 | **Tone Generator** | Simple sine/saw test source, useful for checking signal chains |
 | **Combinator** | Groups several rack devices into one instrument or effect: layers, four assignable rotaries, and patches that save the whole group |

@@ -59,7 +59,7 @@ Instrument device ──▶ (optional effect devices) ──▶ Hardware Interfa
 ```
 
 - Creating an instrument **auto-routes** it to the first free mixer channel (of 8) and **auto-creates a sequencer track** for it.
-- Effects are inserted by re-patching on the rack's rear (Tab): instrument → effect → Hardware Interface.
+- Effects are inserted with the **FX** button on a mixer strip (see [Insert effects](#insert-effects)), or by re-patching on the rack's rear (Tab): instrument → effect → Hardware Interface.
 - The **Hardware Interface** at the top of the rack is fixed; its 8 stereo input pairs *are* the mixer channels.
 
 ### Notes and who receives them
@@ -121,7 +121,7 @@ Left to right:
 
 Press **Tab** to flip. Cables: **drag from a jack to a compatible jack** to connect (red = audio, yellow = CV). **Right-click a jack** to disconnect it. An input accepts one cable (a new one replaces it); outputs can fan out. Cycles are refused. Patching is glitch-free during playback.
 
-To insert an effect: create it (it may grab a mixer channel - unplug that), then wire *instrument OUT → effect IN* and *effect OUT → Hardware Interface channel*.
+To insert an effect, the quickest way is the **FX** button on its mixer strip (see [Insert effects](#insert-effects)). To patch one by hand: create it (it may grab a mixer channel - unplug that), then wire *instrument OUT → effect IN* and *effect OUT → Hardware Interface channel*.
 
 ---
 
@@ -473,7 +473,7 @@ A lane moves one knob or fader for you while the song plays.
 - **Edit:** click in a lane to add a point, drag a point to move it, right-click it to remove it. Points snap to quarter beats and the value ramps in a straight line between them.
 - **Clear or delete:** right-click the lane's name. Removing a device removes its lanes.
 
-Lanes are saved with the project, follow Undo, and are applied to WAV exports. The on-screen knob stays where you left it while a lane is driving it, and the sound returns to the knob's setting when you press Stop. Buttons and menus can't be automated, and a device with several controls of the same name (the two RATE knobs on Pulsar, say) shows the same name on each lane.
+Lanes are saved with the project, follow Undo, and are applied to WAV exports. The on-screen knob stays where you left it while a lane is driving it, and the sound returns to the knob's setting when you press Stop. Buttons and menus can't be automated, and a device with several controls of the same name (the two RATE knobs on the Dual LFO, say) shows the same name on each lane.
 
 ## 7. The Main Mixer
 
@@ -674,7 +674,7 @@ Loop Slicer and Octo Slicer are the instruments where these keys don't mean pitc
 
 **A sample slot is silent** - The file may have moved; the terminal prints `failed to load sample <path>`. Re-LOAD the slot.
 
-**My VST3 isn't listed** - It must be in `~/.vst3` or `/usr/lib/vst3`. Restart the app after installing (scanning happens at startup).
+**My VST3 isn't listed** - It must be in `~/.vst3`, `/usr/lib/vst3` or `/usr/local/lib/vst3`. Restart the app after installing (scanning happens at startup).
 
 **Notes hang** - Press Stop (sends all-notes-off). If it persists, report it - that's a bug.
 
