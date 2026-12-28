@@ -185,6 +185,17 @@ fn scan_directory(dir: &Path, plugins: &mut Vec<PathBuf>) -> Result<()> {
 
 /// Get metadata for a VST3 plugin without fully loading it
 pub fn get_plugin_info(path: &Path) -> Result<PluginInfo> {
+    scan_classes(path, false).map(|mut infos| infos.remove(0))
+}
+
+/// Like [`get_plugin_info`], but one entry per plugin in the file: a single
+/// `.vst3` can export many audio classes, told apart by `uid`.
+pub fn get_plugin_infos(path: &Path) -> Result<Vec<PluginInfo>> {
+    scan_classes(path, true)
+}
+
+/// Never returns an empty list.
+fn scan_classes(path: &Path, all: bool) -> Result<Vec<PluginInfo>> {
     use vst3::Steinberg::Vst::BusDirections_::*;
     use vst3::Steinberg::Vst::MediaTypes_::*;
     use vst3::{ComPtr, Interface, Steinberg::Vst::*, Steinberg::*};
@@ -208,15 +219,7 @@ pub fn get_plugin_info(path: &Path) -> Result<PluginInfo> {
 
         // Find audio component
         let num_classes = factory.countClasses();
-        let mut plugin_name = String::new();
-        let mut category = String::new();
-        let mut version = String::new();
-        let mut uid = String::new();
-        let mut has_midi_input = false;
-        let mut has_midi_output = false;
-        let mut audio_inputs = 0u32;
-        let mut audio_outputs = 0u32;
-        let mut has_gui = false;
+        let mut infos = Vec::new();
 
         for i in 0..num_classes {
             let mut class_info: PClassInfo = std::mem::zeroed();
@@ -224,7 +227,14 @@ pub fn get_plugin_info(path: &Path) -> Result<PluginInfo> {
                 let class_category = crate::internal::utils::c_str_to_string(&class_info.category);
 
                 if class_category.contains("Audio Module Class") {
-                    plugin_name = crate::internal::utils::c_str_to_string(&class_info.name);
+                    let mut category = String::new();
+                    let mut version = String::new();
+                    let mut has_midi_input = false;
+                    let mut has_midi_output = false;
+                    let mut audio_inputs = 0u32;
+                    let mut audio_outputs = 0u32;
+                    let mut has_gui = false;
+                    let plugin_name = crate::internal::utils::c_str_to_string(&class_info.name);
 
                     // Real version + sub-categories via IPluginFactory2 (PClassInfo.category
                     // is just "Audio Module Class"; the useful sub-categories live in
@@ -240,7 +250,7 @@ pub fn get_plugin_info(path: &Path) -> Result<PluginInfo> {
 
                     // Convert UID to string
                     // cid is an array of bytes, convert to hex string
-                    uid = class_info
+                    let uid = class_info
                         .cid
                         .iter()
                         .map(|b| format!("{:02X}", b))
@@ -295,40 +305,61 @@ pub fn get_plugin_info(path: &Path) -> Result<PluginInfo> {
                         component.terminate();
                     }
 
-                    break;
+                    infos.push(PluginInfo {
+                        path: path.to_path_buf(),
+                        name: if plugin_name.is_empty() {
+                            file_name(path)
+                        } else {
+                            plugin_name
+                        },
+                        vendor: vendor.clone(),
+                        version,
+                        category,
+                        uid,
+                        audio_inputs,
+                        audio_outputs,
+                        has_midi_input,
+                        has_midi_output,
+                        has_gui,
+                    });
+                    if !all {
+                        break;
+                    }
                 }
             }
         }
 
         // If no audio component found, use first class
-        if plugin_name.is_empty() && num_classes > 0 {
+        if infos.is_empty() {
+            let mut name = String::new();
             let mut class_info: PClassInfo = std::mem::zeroed();
-            if factory.getClassInfo(0, &mut class_info) == kResultOk {
-                plugin_name = crate::internal::utils::c_str_to_string(&class_info.name);
+            if num_classes > 0 && factory.getClassInfo(0, &mut class_info) == kResultOk {
+                name = crate::internal::utils::c_str_to_string(&class_info.name);
             }
+            infos.push(PluginInfo {
+                path: path.to_path_buf(),
+                name: if name.is_empty() { file_name(path) } else { name },
+                vendor,
+                version: String::new(),
+                category: String::new(),
+                uid: String::new(),
+                audio_inputs: 0,
+                audio_outputs: 0,
+                has_midi_input: false,
+                has_midi_output: false,
+                has_gui: false,
+            });
         }
 
-        Ok(PluginInfo {
-            path: path.to_path_buf(),
-            name: if plugin_name.is_empty() {
-                path.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Unknown")
-                    .to_string()
-            } else {
-                plugin_name
-            },
-            vendor,
-            version,
-            category,
-            uid,
-            audio_inputs,
-            audio_outputs,
-            has_midi_input,
-            has_midi_output,
-            has_gui,
-        })
+        Ok(infos)
     }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Unknown")
+        .to_string()
 }
 
 /// Deep-introspect a VST3 plugin: factory identity, exported classes, and bus layout.

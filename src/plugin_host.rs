@@ -1,5 +1,5 @@
 use crate::graph::DeviceId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use vst3_host::{Plugin, Vst3Host};
@@ -29,6 +29,9 @@ pub struct ParamInfo {
 pub struct PluginChoice {
     pub name: String,
     pub vendor: String,
+    /// What a device stores: the `.vst3` path, plus `#class=<id>` for every
+    /// plugin after the first in a multi-plugin file. The first stays a plain
+    /// path, so projects saved before this still load the same plugin.
     pub path: PathBuf,
     pub is_instrument: bool,
 }
@@ -45,6 +48,16 @@ struct HostState {
     instances: HashMap<DeviceId, (PathBuf, Arc<Mutex<Plugin>>)>,
 }
 
+const CLASS_SEP: &str = "#class=";
+
+/// Split a stored plugin path into the `.vst3` file and the class id, if any.
+fn split_class(path: &Path) -> (PathBuf, Option<String>) {
+    match path.to_str().and_then(|s| s.rsplit_once(CLASS_SEP)) {
+        Some((file, uid)) => (PathBuf::from(file), Some(uid.to_string())),
+        None => (path.to_path_buf(), None),
+    }
+}
+
 static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
 
 fn state() -> &'static Mutex<HostState> {
@@ -53,14 +66,24 @@ fn state() -> &'static Mutex<HostState> {
             .scan_default_paths()
             .build()
             .expect("create VST3 host");
+        let mut seen = HashSet::new();
         let discovered = match host.discover_plugins() {
             Ok(infos) => infos
                 .into_iter()
-                .map(|info| PluginChoice {
-                    name: info.name,
-                    vendor: info.vendor,
-                    path: info.path,
-                    is_instrument: info.category.contains("Instrument"),
+                .map(|info| {
+                    let mut path = info.path;
+                    if !seen.insert(path.clone()) {
+                        let mut tagged = path.into_os_string();
+                        tagged.push(CLASS_SEP);
+                        tagged.push(&info.uid);
+                        path = tagged.into();
+                    }
+                    PluginChoice {
+                        name: info.name,
+                        vendor: info.vendor,
+                        path,
+                        is_instrument: info.category.contains("Instrument"),
+                    }
                 })
                 .collect(),
             Err(err) => {
@@ -84,6 +107,20 @@ pub fn discovered() -> Vec<PluginChoice> {
     let mut list = state.discovered.clone();
     list.sort_by_key(|p| (!p.is_instrument, p.name.to_lowercase()));
     list
+}
+
+/// Name for the faceplate: the file's name, or the plugin's own name when the
+/// file holds several.
+pub fn display_name(path: &Path) -> String {
+    let (file, _) = split_class(path);
+    let plugins = discovered();
+    let shared = plugins.iter().filter(|p| split_class(&p.path).0 == file).count() > 1;
+    plugins
+        .into_iter()
+        .find(|p| shared && p.path == path)
+        .map(|p| p.name)
+        .or_else(|| file.file_stem().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default()
 }
 
 /// Parameter metadata for a plugin, if it has been loaded at least once.
@@ -260,7 +297,12 @@ pub fn load(
         // (saved params may even be staler than what its editor did).
         return Some(plugin.clone());
     }
-    let mut plugin = match state.host.load_plugin(path) {
+    let (file, class) = split_class(path);
+    let loaded = match &class {
+        Some(uid) => state.host.load_plugin_class(&file, uid),
+        None => state.host.load_plugin(&file),
+    };
+    let mut plugin = match loaded {
         Ok(plugin) => plugin,
         Err(err) => {
             eprintln!("failed to load VST3 {}: {err}", path.display());
@@ -430,6 +472,33 @@ pub(crate) mod tests {
             drop(plugin);
             release(device);
         }
+    }
+
+    /// Each entry of a multi-plugin file loads that plugin, not the file's
+    /// first one. Skips when no such file is installed.
+    #[test]
+    fn multi_plugin_file_loads_the_chosen_plugin() {
+        let _guard = plugin_test_guard();
+        let plugins = discovered();
+        let shared: Vec<&PluginChoice> = plugins
+            .iter()
+            .filter(|p| split_class(&p.path).1.is_some())
+            .collect();
+        if shared.is_empty() {
+            eprintln!("SKIP: no multi-plugin VST3 file installed");
+            return;
+        }
+        eprintln!("{} plugins listed", plugins.len());
+        for (i, choice) in shared.iter().enumerate() {
+            let device = 8000 + i as DeviceId;
+            let plugin = load(device, &choice.path, 48000.0, &[], None)
+                .unwrap_or_else(|| panic!("{} failed to load", choice.name));
+            assert_eq!(plugin.lock().unwrap().info().name, choice.name);
+            assert_eq!(display_name(&choice.path), choice.name);
+            drop(plugin);
+            release(device);
+        }
+        eprintln!("{} non-first plugins loaded as themselves", shared.len());
     }
 
     /// Full state round-trip: capture a blob with a known parameter value,

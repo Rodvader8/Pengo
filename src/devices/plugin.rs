@@ -14,7 +14,8 @@ use vst3_host::{AudioBuffers, MidiChannel, Plugin};
 //
 // Params: dynamic - one normalized 0..1 value per plugin parameter, in the
 // plugin's parameter order (see plugin_host::param_info). Sample slot 0
-// holds the .vst3 path (reusing sample-slot persistence).
+// holds the plugin's path, see plugin_host::PluginChoice (reusing
+// sample-slot persistence).
 //
 // The DSP shares its instance with the UI (`Arc<Mutex<Plugin>>` from
 // plugin_host's registry) so the editor can attach to the live plugin. The
@@ -53,9 +54,8 @@ pub fn front_ui(
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             let current = samples[0]
-                .as_ref()
-                .and_then(|p| p.file_stem())
-                .map(|n| n.to_string_lossy().into_owned())
+                .as_deref()
+                .map(plugin_host::display_name)
                 .unwrap_or_else(|| "select plugin...".into());
             let display_name = current.clone();
             egui::ComboBox::from_id_salt("vst3_picker")

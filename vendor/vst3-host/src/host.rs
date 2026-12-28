@@ -74,8 +74,8 @@ impl Vst3Host {
         // Get plugin info for each found plugin
         let mut plugins = Vec::new();
         for path in plugin_paths {
-            match crate::discovery::get_plugin_info(&path) {
-                Ok(info) => plugins.push(info),
+            match crate::discovery::get_plugin_infos(&path) {
+                Ok(infos) => plugins.extend(infos),
                 Err(e) => {
                     log::warn!("Failed to get info for plugin {}: {}", path.display(), e);
                     // Continue with other plugins
@@ -189,8 +189,18 @@ impl Vst3Host {
         if self.use_process_isolation {
             self.load_plugin_isolated(path)
         } else {
-            self.load_plugin_internal(path)
+            self.load_plugin_internal(path, None)
         }
+    }
+
+    /// Load one plugin, by class id ([`PluginInfo::uid`]), out of a file that
+    /// holds several. Always in-process.
+    pub fn load_plugin_class<P: AsRef<Path>>(&mut self, path: P, uid: &str) -> Result<Plugin> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Err(Error::PluginNotFound(path.display().to_string()));
+        }
+        self.load_plugin_internal(path, Some(uid))
     }
 
     /// Probe whether a plugin loads safely, **without risking the host process** — it is
@@ -229,9 +239,9 @@ impl Vst3Host {
     }
 
     /// Load a plugin in-process
-    fn load_plugin_internal(&mut self, path: &Path) -> Result<Plugin> {
+    fn load_plugin_internal(&mut self, path: &Path, uid: Option<&str>) -> Result<Plugin> {
         // Load the plugin implementation directly - it will handle path resolution
-        let mut plugin_impl = crate::internal::plugin_impl::PluginImpl::load(path)?;
+        let mut plugin_impl = crate::internal::plugin_impl::PluginImpl::load(path, uid)?;
 
         // Apply the builder's audio config (sample rate / block size) so the plugin actually
         // processes at the requested settings, not the internal defaults.

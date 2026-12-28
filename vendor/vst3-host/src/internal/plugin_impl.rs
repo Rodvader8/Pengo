@@ -299,8 +299,9 @@ impl PluginImpl {
         Vec::new()
     }
 
-    /// Load a VST3 plugin from the given path
-    pub fn load(path: &std::path::Path) -> Result<Self> {
+    /// Load a VST3 plugin from the given path. `uid` picks one class out of a
+    /// multi-plugin file; `None` takes the first.
+    pub fn load(path: &std::path::Path, uid: Option<&str>) -> Result<Self> {
         unsafe {
             log::info!("=== PLUGIN LOADING START ===");
             log::info!("Loading plugin from: {}", path.display());
@@ -328,7 +329,7 @@ impl PluginImpl {
 
             // Find and create the audio component
             log::debug!("Step 4: Creating audio component...");
-            let component = Self::create_component(&factory)?;
+            let component = Self::create_component(&factory, uid)?;
             log::debug!("Component created successfully");
 
             // Initialize component with a host-application context. Passing null here
@@ -428,7 +429,7 @@ impl PluginImpl {
             log::debug!("Event lists created");
 
             // Extract plugin info from the factory and component
-            let info = Self::extract_plugin_info(path, &factory, &component, &controller)?;
+            let info = Self::extract_plugin_info(path, &factory, &component, &controller, uid)?;
 
             let has_gui = controller.is_some() && {
                 if let Some(ref ctrl) = controller {
@@ -499,6 +500,7 @@ impl PluginImpl {
         factory: &ComPtr<IPluginFactory>,
         component: &ComPtr<IComponent>,
         _controller: &Option<ComPtr<IEditController>>,
+        wanted: Option<&str>,
     ) -> Result<PluginInfo> {
         unsafe {
             // Get factory info
@@ -513,7 +515,7 @@ impl PluginImpl {
                 if factory.getClassInfo(i, &mut class_info) == kResultOk {
                     let category = crate::internal::utils::c_str_to_string(&class_info.category);
 
-                    if category.contains("Audio Module Class") {
+                    if category.contains("Audio Module Class") && is_class(&class_info.cid, wanted) {
                         let name = crate::internal::utils::c_str_to_string(&class_info.name);
                         let cid = class_info.cid;
                         let uid = format!(
@@ -599,7 +601,10 @@ impl PluginImpl {
     }
 
     /// Find and create the audio component from the factory
-    unsafe fn create_component(factory: &ComPtr<IPluginFactory>) -> Result<ComPtr<IComponent>> {
+    unsafe fn create_component(
+        factory: &ComPtr<IPluginFactory>,
+        uid: Option<&str>,
+    ) -> Result<ComPtr<IComponent>> {
         let num_classes = factory.countClasses();
 
         for i in 0..num_classes {
@@ -607,7 +612,7 @@ impl PluginImpl {
             if factory.getClassInfo(i, &mut class_info) == kResultOk {
                 let category = crate::internal::utils::c_str_to_string(&class_info.category);
 
-                if category.contains("Audio Module Class") {
+                if category.contains("Audio Module Class") && is_class(&class_info.cid, uid) {
                     let mut component_ptr: *mut IComponent = ptr::null_mut();
 
                     let result = factory.createInstance(
@@ -2300,6 +2305,13 @@ fn advance_process_context(ctx: &mut ProcessContext, frames: i64) {
         let secs = ctx.projectTimeSamples as f64 / ctx.sampleRate;
         ctx.projectTimeMusic = secs * (ctx.tempo / 60.0);
     }
+}
+
+/// Whether a class id matches the wanted hex uid (any class when `None`).
+fn is_class(cid: &[std::os::raw::c_char; 16], wanted: Option<&str>) -> bool {
+    wanted.is_none_or(|uid| {
+        cid.iter().map(|b| format!("{:02X}", b)).collect::<String>() == uid
+    })
 }
 
 #[cfg(test)]
