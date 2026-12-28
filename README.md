@@ -1,5 +1,7 @@
 # Pengo
 
+<p align="center"><img src="assets/pengo-logo.webp" alt="Pengo logo: a penguin in a circle" width="200"></p>
+
 A rack-based mini-DAW for Linux, inspired by the workflow of Reason Studios' Reason. Built in Rust with [egui](https://github.com/emilk/egui) for the interface and [cpal](https://github.com/RustAudio/cpal) for audio.
 
 Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardware-style devices you patch together with cables, a track-based sequencer with a piano roll, and a console-style mixer - as an original, self-contained application. It is not affiliated with or endorsed by Reason Studios; all code, artwork and sounds are original.
