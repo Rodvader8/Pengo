@@ -122,11 +122,11 @@ impl PengoApp {
                 (None, None)
             }
         };
-        // Auto-connect to the first available hardware MIDI input, if any -
+        // Auto-connect to a hardware MIDI input, if any -
         // mirrors cpal's own "just use the default output device" startup
         // behaviour. A different port (or none) can be picked later from
         // the rack toolbar's MIDI menu.
-        let (midi_conn, midi_rx, midi_port_name) = match crate::midi_input::list_ports().first() {
+        let (midi_conn, midi_rx, midi_port_name) = match crate::midi_input::default_port(&crate::midi_input::list_ports()) {
             Some(port) => match crate::midi_input::connect(&port.id) {
                 Ok((conn, rx, name)) => (Some(conn), Some(rx), Some(name)),
                 Err(err) => {

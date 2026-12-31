@@ -2,7 +2,7 @@ use crate::graph::DeviceId;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use vst3_host::{Plugin, Vst3Host};
+use vst3_host::{Plugin, ProcessMode, Vst3Host};
 
 // VST3 hosting (UI-side globals). One Vst3Host per app scans the standard
 // locations (~/.vst3, /usr/lib/vst3, ...); plugin instances are created here
@@ -31,7 +31,8 @@ pub struct PluginChoice {
     pub vendor: String,
     /// What a device stores: the `.vst3` path, plus `#class=<id>` for every
     /// plugin after the first in a multi-plugin file. The first stays a plain
-    /// path, so projects saved before this still load the same plugin.
+    /// path, so projects saved before this still load the same plugin. An SFZ
+    /// sound is sfizz's path plus `#sfz=<file>`.
     pub path: PathBuf,
     pub is_instrument: bool,
 }
@@ -58,6 +59,63 @@ fn split_class(path: &Path) -> (PathBuf, Option<String>) {
     }
 }
 
+const SFZ_SEP: &str = "#sfz=";
+
+/// Split a stored plugin path into the plugin and the SFZ file, if any.
+fn split_sfz(path: &Path) -> (PathBuf, Option<String>) {
+    match path.to_str().and_then(|s| s.split_once(SFZ_SEP)) {
+        Some((plugin, sfz)) => (PathBuf::from(plugin), Some(sfz.to_string())),
+        None => (path.to_path_buf(), None),
+    }
+}
+
+/// Every instrument under `dir`. Files starting with `_` are includes, and the
+/// `-no-xfade` ones are near-duplicates of their neighbour.
+fn sfz_files(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.is_dir() && depth > 0 {
+            sfz_files(&path, depth - 1, found);
+        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz"))
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            && !stem.starts_with('_')
+            && !stem.ends_with("-no-xfade")
+        {
+            found.push(path);
+        }
+    }
+}
+
+/// Menu name for an SFZ file.
+fn sfz_name(file: &str) -> String {
+    let stem = Path::new(file)
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match stem.strip_prefix("jRhodes3d-") {
+        Some("st") => "Rhodes (stereo)".into(),
+        Some("mono") => "Rhodes (mono)".into(),
+        Some("sv") => "Rhodes (vibrato)".into(),
+        Some("keyswitch") => "Rhodes (keyswitch)".into(),
+        _ => stem,
+    }
+}
+
+/// sfizz's saved state with its instrument file swapped. The state starts with
+/// a u64 version, then the path as a u32 length and a nul-terminated string.
+fn with_sfz(state: &[u8], sfz: &str) -> Option<Vec<u8>> {
+    let len = u32::from_le_bytes(state.get(8..12)?.try_into().ok()?) as usize;
+    let rest = state.get(12usize.checked_add(len)?..)?;
+    let mut out = state[..8].to_vec();
+    out.extend_from_slice(&(sfz.len() as u32 + 1).to_le_bytes());
+    out.extend_from_slice(sfz.as_bytes());
+    out.push(0);
+    out.extend_from_slice(rest);
+    Some(out)
+}
+
 static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
 
 fn state() -> &'static Mutex<HostState> {
@@ -67,7 +125,7 @@ fn state() -> &'static Mutex<HostState> {
             .build()
             .expect("create VST3 host");
         let mut seen = HashSet::new();
-        let discovered = match host.discover_plugins() {
+        let mut discovered: Vec<PluginChoice> = match host.discover_plugins() {
             Ok(infos) => infos
                 .into_iter()
                 .map(|info| {
@@ -91,6 +149,30 @@ fn state() -> &'static Mutex<HostState> {
                 Vec::new()
             }
         };
+        // SFZ instruments get their own entries, so nobody has to dig for them
+        // inside sfizz's file picker.
+        if let Some(sfizz) = discovered.iter().find(|p| p.name == "sfizz").cloned()
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            let mut files = Vec::new();
+            sfz_files(&Path::new(&home).join("Music/SFZ-Instruments"), 3, &mut files);
+            for file in files {
+                let Some(file) = file.to_str() else { continue };
+                let mut path = sfizz.path.clone().into_os_string();
+                path.push(SFZ_SEP);
+                path.push(file);
+                discovered.push(PluginChoice {
+                    name: sfz_name(file),
+                    path: path.into(),
+                    ..sfizz.clone()
+                });
+            }
+        }
+        for p in &mut discovered {
+            if split_sfz(&p.path).1.is_some() {
+                p.vendor = "sfizz".into();
+            }
+        }
         Mutex::new(HostState {
             host,
             discovered,
@@ -101,17 +183,24 @@ fn state() -> &'static Mutex<HostState> {
     })
 }
 
-/// Discovered plugins for the device's picker (instruments first).
+/// Discovered plugins for the device's picker (instruments first, then the
+/// SFZ sounds).
 pub fn discovered() -> Vec<PluginChoice> {
     let state = state().lock().unwrap();
     let mut list = state.discovered.clone();
-    list.sort_by_key(|p| (!p.is_instrument, p.name.to_lowercase()));
+    list.sort_by_key(|p| {
+        let sfz = split_sfz(&p.path).1.is_some();
+        (!p.is_instrument, sfz, p.name.to_lowercase())
+    });
     list
 }
 
 /// Name for the faceplate: the file's name, or the plugin's own name when the
 /// file holds several.
 pub fn display_name(path: &Path) -> String {
+    if let Some(sfz) = split_sfz(path).1 {
+        return sfz_name(&sfz);
+    }
     let (file, _) = split_class(path);
     let plugins = discovered();
     let shared = plugins.iter().filter(|p| split_class(&p.path).0 == file).count() > 1;
@@ -165,6 +254,58 @@ pub fn prune(alive: &[(DeviceId, Option<PathBuf>)]) {
 /// the previous project left in the live plugins. Close editors first.
 pub fn clear_all() {
     state().lock().unwrap().instances.clear();
+}
+
+/// A registry entry: the plugin's path and its loaded instance.
+type Instance = (PathBuf, Arc<Mutex<Plugin>>);
+
+/// Private instances for a WAV export, switched to offline mode so a plugin
+/// that streams samples from disk waits for them instead of cutting out. The
+/// live instances are set aside (the audio thread keeps playing them) and put
+/// back on drop.
+pub struct OfflineRender(Vec<(DeviceId, Option<Instance>)>);
+
+impl OfflineRender {
+    pub fn new(rack: &crate::graph::Rack, sample_rate: f64) -> Self {
+        let mut aside = Vec::new();
+        for device in &rack.devices {
+            if device.kind != crate::devices::DeviceKind::PluginHost {
+                continue;
+            }
+            let Some(path) = device.samples.first().and_then(Option::as_ref) else {
+                continue;
+            };
+            // What the plugin holds right now beats what was last saved.
+            let current = state_b64(device.id);
+            let saved = current.as_deref().or(device.plugin_state.as_deref());
+            let live = state().lock().unwrap().instances.remove(&device.id);
+            if let Some(plugin) = load(device.id, path, sample_rate, &device.params, saved)
+                && let Ok(mut plugin) = plugin.lock()
+            {
+                let switched = plugin
+                    .stop_processing()
+                    .and_then(|()| plugin.set_process_mode(ProcessMode::Offline))
+                    .and_then(|()| plugin.start_processing());
+                if let Err(err) = switched {
+                    eprintln!("VST3 offline mode unavailable: {err}");
+                }
+            }
+            aside.push((device.id, live));
+        }
+        Self(aside)
+    }
+}
+
+impl Drop for OfflineRender {
+    fn drop(&mut self) {
+        let mut state = state().lock().unwrap();
+        for (device, live) in self.0.drain(..) {
+            match live {
+                Some(live) => state.instances.insert(device, live),
+                None => state.instances.remove(&device),
+            };
+        }
+    }
 }
 
 /// Drop one device's instance so the next compile loads it fresh (used when
@@ -297,7 +438,8 @@ pub fn load(
         // (saved params may even be staler than what its editor did).
         return Some(plugin.clone());
     }
-    let (file, class) = split_class(path);
+    let (plugin_path, sfz) = split_sfz(path);
+    let (file, class) = split_class(&plugin_path);
     let loaded = match &class {
         Some(uid) => state.host.load_plugin_class(&file, uid),
         None => state.host.load_plugin(&file),
@@ -344,6 +486,15 @@ pub fn load(
             }
             Err(err) => eprintln!("VST3 state blob decode failed: {err}"),
         }
+    }
+    // A saved state already names its instrument; only a fresh pick needs one.
+    if let Some(sfz) = &sfz
+        && saved_state_b64.is_none()
+        && let Err(err) = plugin
+            .save_state()
+            .and_then(|s| with_sfz(&s, sfz).map_or(Ok(()), |s| plugin.load_state(&s)))
+    {
+        eprintln!("could not load SFZ {sfz}: {err}");
     }
     state.params.insert(path.to_path_buf(), Arc::new(infos));
     state
@@ -443,6 +594,57 @@ pub(crate) mod tests {
             (value - 0.321).abs() < 1e-3,
             "restored param {value}, expected 0.321"
         );
+        release(DEV);
+    }
+
+    #[test]
+    fn sfz_state_swaps_only_the_file() {
+        let mut state = 5u64.to_le_bytes().to_vec();
+        state.extend_from_slice(&[1, 0, 0, 0, 0, 9, 8, 7]);
+        let out = with_sfz(&state, "/a.sfz").unwrap();
+        assert_eq!(out[8..12], 7u32.to_le_bytes());
+        assert_eq!(&out[12..19], b"/a.sfz\0");
+        assert_eq!(out[19..], [9, 8, 7]);
+        assert!(with_sfz(&state[..6], "/a.sfz").is_none());
+    }
+
+    /// A menu SFZ entry must leave sfizz playing that file, not its test tone.
+    #[test]
+    fn sfz_entry_loads_its_instrument() {
+        let _guard = plugin_test_guard();
+        let plugins = discovered();
+        let Some(choice) = plugins.iter().find(|p| split_sfz(&p.path).1.is_some()) else {
+            eprintln!("SKIP: no sfizz or no SFZ instruments installed");
+            return;
+        };
+        let sfz = split_sfz(&choice.path).1.unwrap();
+        const DEV: DeviceId = 7003;
+        let plugin = load(DEV, &choice.path, 48000.0, &[], None).expect("sfizz loads");
+        let mut buffers = vst3_host::AudioBuffers::new(2, 2, 512, 48000.0);
+        // sfizz reads the samples in the background.
+        for _ in 0..300 {
+            plugin.lock().unwrap().process_audio(&mut buffers).expect("process");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let state = plugin.lock().unwrap().save_state().expect("state");
+        assert!(
+            state.windows(sfz.len()).any(|w| w == sfz.as_bytes()),
+            "sfizz didn't keep {sfz}"
+        );
+        let mut plugin = plugin.lock().unwrap();
+        plugin
+            .send_midi_note(60, 100, vst3_host::MidiChannel::Ch1)
+            .expect("note on");
+        let mut peak = 0.0f32;
+        for _ in 0..47 {
+            plugin.process_audio(&mut buffers).expect("process");
+            for s in buffers.outputs.iter().flatten() {
+                peak = peak.max(s.abs());
+            }
+        }
+        eprintln!("{}: peak {peak}", choice.name);
+        assert!(peak > 1e-4, "{} is silent", choice.name);
+        drop(plugin);
         release(DEV);
     }
 

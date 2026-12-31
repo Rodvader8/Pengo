@@ -56,6 +56,7 @@ pub fn render_wav(
     path: &Path,
     stems: bool,
 ) -> Result<Vec<std::path::PathBuf>, String> {
+    let _offline = crate::plugin_host::OfflineRender::new(spec.rack, spec.sample_rate);
     let mut graph = spec.rack.compile(spec.sample_rate, cache);
     let mut compiled = spec.song.compile_with_audio(cache);
 
@@ -259,6 +260,70 @@ mod tests {
     use super::*;
     use crate::devices::DeviceKind;
     use crate::song::{Clip, Note, Track};
+    use std::sync::Arc;
+
+    /// Sampled instruments stream from disk; a bounce runs faster than that
+    /// unless the plugin is told it's offline. Needs sfizz and an SFZ sound.
+    #[test]
+    fn export_keeps_a_held_sampled_note() {
+        let _guard = crate::plugin_host::tests::plugin_test_guard();
+        let plugins = crate::plugin_host::discovered();
+        let Some(choice) = plugins
+            .iter()
+            .find(|p| p.path.to_string_lossy().contains("#sfz="))
+        else {
+            eprintln!("SKIP: no sfizz or no SFZ instruments installed");
+            return;
+        };
+        let mut rack = Rack::new();
+        let host = rack.add_device(DeviceKind::PluginHost);
+        rack.devices.iter_mut().find(|d| d.id == host).expect("added").samples[0] = Some(choice.path.clone());
+        let mut song = Song::default();
+        song.tracks.push(Track {
+            device: host,
+            clips: vec![Clip {
+                start: 0.0,
+                length: 8.0,
+                notes: vec![Note { key: 60, start: 0.0, length: 8.0, velocity: 0.8 }],
+                audio: None,
+                controls: Vec::new(),
+            }],
+            snap: crate::song::default_snap(),
+            via_cv: false,
+            midi_channel: None,
+        });
+
+        // The instance playing live, which the bounce must leave alone.
+        let live = crate::plugin_host::load(host, &choice.path, 44100.0, &[], None)
+            .expect("plugin loads");
+        let path = std::env::temp_dir().join("pengo_export_sfz_test.wav");
+        let spec = ExportSpec {
+            rack: &rack,
+            song: &song,
+            mixer: &MixerState::default(),
+            tempo_bpm: 120.0,
+            sample_rate: 44100.0,
+            end_beats: 8.0,
+        };
+        render_wav(&spec, &mut SampleCache::default(), &path, false).expect("render");
+        let samples: Vec<u16> = hound::WavReader::open(&path)
+            .expect("open wav")
+            .samples::<i16>()
+            .map(|s| s.unwrap().unsigned_abs())
+            .collect();
+        std::fs::remove_file(&path).ok();
+        // Peak of each half second of the four the note is held.
+        let peaks: Vec<u16> = samples[..44100 * 8]
+            .chunks(44100)
+            .map(|c| c.iter().copied().max().unwrap_or(0))
+            .collect();
+        eprintln!("{}: {peaks:?}", choice.name);
+        assert!(peaks.iter().all(|&p| p > 100), "note cut off: {peaks:?}");
+
+        let after = crate::plugin_host::instance(host).expect("still there");
+        assert!(Arc::ptr_eq(&live, &after), "export replaced the live instance");
+        crate::plugin_host::release(host);
+    }
 
     #[test]
     fn export_renders_audible_wav() {

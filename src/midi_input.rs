@@ -68,6 +68,15 @@ pub fn list_ports() -> Vec<PortInfo> {
         .collect()
 }
 
+/// The port to connect at startup: a keyboard if there is one, else anything
+/// but ALSA's "Midi Through" loopback, which is always listed first.
+pub fn default_port(ports: &[PortInfo]) -> Option<&PortInfo> {
+    let real = || ports.iter().filter(|p| !p.name.contains("Midi Through"));
+    real()
+        .find(|p| p.name.to_lowercase().contains("keyboard"))
+        .or_else(|| real().next())
+}
+
 /// The open connection, the (channel, event) stream and the port's name.
 pub type Connection = (midir::MidiInputConnection<()>, mpsc::Receiver<(u8, MidiEvent)>, String);
 
@@ -103,6 +112,21 @@ pub fn connect(port_id: &str) -> Result<Connection, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_picks_the_keyboard_over_loopback_and_interfaces() {
+        let port = |name: &str| PortInfo { id: name.into(), name: name.into() };
+        let mut ports = vec![
+            port("Midi Through:Midi Through Port-0 14:0"),
+            port("AudioBox USB 96:AudioBox USB 96 MIDI 1 24:0"),
+            port("A-Series Keyboard:A-Series Keyboard Keyboard 32:0"),
+        ];
+        assert!(default_port(&ports).unwrap().id.starts_with("A-Series"));
+        ports.pop();
+        assert!(default_port(&ports).unwrap().id.starts_with("AudioBox"));
+        ports.pop();
+        assert!(default_port(&ports).is_none());
+    }
 
     #[test]
     fn note_on_with_positive_velocity_scales_to_0_1() {

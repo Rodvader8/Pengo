@@ -10,6 +10,16 @@ Pengo recreates the ideas that make Reason distinctive - a virtual rack of hardw
 
 ---
 
+## What's new - 31 December 2026
+
+- **SFZ sounds in the Plugin Host menu** - with sfizz installed, every `.sfz` instrument under `~/Music/SFZ-Instruments` is listed by name, ready to pick
+- **WAV export** - hosted plugins now render in offline mode, so sampled instruments no longer cut out in the exported file
+- **MIDI keyboard at startup** - Pengo connects to your keyboard instead of Linux's "Midi Through" port
+- **Plugin loading** - plugins can now find their own files, which fixes a Surge XT crash on load
+- **Security** - updated `zbus` and `zvariant` to clear three advisories
+
+---
+
 ## Contents
 
 1. [Features at a glance](#features-at-a-glance)

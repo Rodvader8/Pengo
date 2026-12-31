@@ -14,8 +14,9 @@ use vst3::Steinberg::IPluginFactory;
 #[cfg(target_os = "linux")]
 use libloading::{Library, Symbol};
 
-/// Function signature for ModuleEntry
-type ModuleEntryFunc = unsafe extern "C" fn() -> bool;
+/// Function signature for ModuleEntry. It takes the dlopen handle: plugins use it to find
+/// their own bundle (sfizz loads its fonts and themes that way).
+type ModuleEntryFunc = unsafe extern "C" fn(*mut std::ffi::c_void) -> bool;
 
 /// Function signature for ModuleExit
 type ModuleExitFunc = unsafe extern "C" fn() -> bool;
@@ -73,6 +74,10 @@ impl LinuxModule {
             })?;
             log::debug!("Shared object loaded successfully");
 
+            // ModuleEntry needs the raw handle, which libloading only gives by consuming.
+            let handle = libloading::os::unix::Library::from(library).into_raw();
+            let library = Library::from(libloading::os::unix::Library::from_raw(handle));
+
             // Step 2: Get ModuleEntry function (REQUIRED)
             log::debug!("Step 2: Getting ModuleEntry function...");
             let module_entry = library
@@ -96,7 +101,7 @@ impl LinuxModule {
 
             // Step 4: Call ModuleEntry (MUST be called before GetPluginFactory)
             log::debug!("Step 4: Calling ModuleEntry...");
-            let entry_result = module_entry();
+            let entry_result = module_entry(handle);
             if !entry_result {
                 return Err(Error::PluginLoadFailed(
                     "ModuleEntry function returned false".to_string(),

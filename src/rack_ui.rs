@@ -983,6 +983,11 @@ fn front_content(
                     out.touched.push(Touched { device: id, param, old, value, control });
                 }
             }
+            // A different plugin: the old one's state and knobs don't carry over.
+            if samples_changed && kind == devices::DeviceKind::PluginHost {
+                device.plugin_state = None;
+                device.params.clear();
+            }
             if samples_changed {
                 // Fresh content: bump revision so the recompiled DSP (with
                 // the new sample/plugin) replaces the old state instead of
